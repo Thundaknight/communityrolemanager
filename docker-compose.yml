@@ -1,0 +1,9 @@
+services:
+  arctic-role-bot:
+    build: .
+    container_name: arctic-role-bot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # Unraid appdata; holds the SQLite database
+      - /mnt/user/appdata/arctic-role-bot:/data

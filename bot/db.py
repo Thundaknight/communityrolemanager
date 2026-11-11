@@ -1,0 +1,328 @@
+"""SQLite storage for the role manager.
+
+All seven tables from the plan are created up front so later phases only add
+code, not schema. Every table carries server_id so a multi-server version
+needs no restructuring.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+import aiosqlite
+
+SCHEMA_VERSION = 1
+
+CHECKERS = ("none", "stfc", "swgoh", "wowforever")
+
+# Join-form fields per checker. Stored on the game row as JSON so a game's
+# form can be changed later without touching code.
+DEFAULT_JOIN_FIELDS: dict[str, list[dict[str, Any]]] = {
+    "none": [{"key": "name", "label": "In-game name", "required": True}],
+    "stfc": [{"key": "name", "label": "STFC player name", "required": True}],
+    "swgoh": [
+        {"key": "name", "label": "SWGOH player name", "required": True},
+        {"key": "ally_code", "label": "Ally code (9 digits)", "required": True},
+    ],
+    "wowforever": [
+        {"key": "name", "label": "Character first name", "required": True},
+        {"key": "surname", "label": "Character surname", "required": True},
+    ],
+}
+
+OFFICER = "officer"
+OFFICER_PLUS = "officer_plus"
+
+_SCHEMA_V1 = """
+CREATE TABLE settings (
+    server_id        INTEGER PRIMARY KEY,
+    audit_channel_id INTEGER,
+    admin_role_id    INTEGER
+);
+
+CREATE TABLE games (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id   INTEGER NOT NULL,
+    name        TEXT    NOT NULL COLLATE NOCASE,
+    checker     TEXT    NOT NULL DEFAULT 'none',
+    join_fields TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL,
+    UNIQUE (server_id, name)
+);
+
+CREATE TABLE guilds (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id               INTEGER NOT NULL,
+    game_id                 INTEGER NOT NULL REFERENCES games(id) ON DELETE RESTRICT,
+    name                    TEXT    NOT NULL COLLATE NOCASE,
+    member_role_id          INTEGER NOT NULL,
+    officer_role_id         INTEGER NOT NULL,
+    officer_plus_role_id    INTEGER,
+    applications_channel_id INTEGER,
+    welcome_channel_id      INTEGER,
+    officer_channel_id      INTEGER,
+    ingame_link             TEXT,
+    welcome_message         TEXT,
+    panel_channel_id        INTEGER,
+    panel_message_id        INTEGER,
+    created_at              TEXT    NOT NULL,
+    UNIQUE (server_id, name)
+);
+
+CREATE TABLE officers (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    guild_id  INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    user_id   INTEGER NOT NULL,
+    level     TEXT    NOT NULL CHECK (level IN ('officer', 'officer_plus')),
+    added_by  INTEGER NOT NULL,
+    added_at  TEXT    NOT NULL,
+    UNIQUE (guild_id, user_id)
+);
+
+CREATE TABLE members (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id   INTEGER NOT NULL,
+    guild_id    INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL,
+    ingame_name TEXT    NOT NULL,
+    extra       TEXT    NOT NULL DEFAULT '{}',
+    source      TEXT    NOT NULL,
+    added_by    INTEGER,
+    added_at    TEXT    NOT NULL,
+    UNIQUE (guild_id, user_id)
+);
+
+CREATE TABLE applications (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id        INTEGER NOT NULL,
+    guild_id         INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    user_id          INTEGER NOT NULL,
+    details          TEXT    NOT NULL DEFAULT '{}',
+    api_result       TEXT,
+    status           TEXT    NOT NULL DEFAULT 'pending',
+    channel_id       INTEGER,
+    message_id       INTEGER,
+    decided_by       INTEGER,
+    reason           TEXT,
+    reminder_sent_at TEXT,
+    created_at       TEXT    NOT NULL,
+    decided_at       TEXT
+);
+CREATE INDEX idx_applications_status ON applications (status, created_at);
+
+CREATE TABLE audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id  INTEGER NOT NULL,
+    actor_id   INTEGER,
+    action     TEXT    NOT NULL,
+    target     TEXT,
+    details    TEXT,
+    created_at TEXT    NOT NULL
+);
+"""
+
+MIGRATIONS = {1: _SCHEMA_V1}
+
+# Columns /guild commands are allowed to change.
+GUILD_EDITABLE = {
+    "member_role_id",
+    "officer_role_id",
+    "officer_plus_role_id",
+    "applications_channel_id",
+    "welcome_channel_id",
+    "officer_channel_id",
+    "ingame_link",
+    "welcome_message",
+    "panel_channel_id",
+    "panel_message_id",
+}
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Database:
+    def __init__(self, conn: aiosqlite.Connection):
+        self.conn = conn
+
+    @classmethod
+    async def open(cls, path: str) -> "Database":
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        conn = await aiosqlite.connect(path)
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA foreign_keys = ON")
+        db = cls(conn)
+        await db._migrate()
+        return db
+
+    async def close(self) -> None:
+        await self.conn.close()
+
+    async def _migrate(self) -> None:
+        cur = await self.conn.execute("PRAGMA user_version")
+        version = (await cur.fetchone())[0]
+        for target in range(version + 1, SCHEMA_VERSION + 1):
+            await self.conn.executescript(MIGRATIONS[target])
+            await self.conn.execute(f"PRAGMA user_version = {target}")
+            await self.conn.commit()
+
+    async def _one(self, sql: str, params: Iterable[Any] = ()) -> Optional[aiosqlite.Row]:
+        cur = await self.conn.execute(sql, tuple(params))
+        return await cur.fetchone()
+
+    async def _all(self, sql: str, params: Iterable[Any] = ()) -> list[aiosqlite.Row]:
+        cur = await self.conn.execute(sql, tuple(params))
+        return list(await cur.fetchall())
+
+    async def _run(self, sql: str, params: Iterable[Any] = ()) -> int:
+        cur = await self.conn.execute(sql, tuple(params))
+        await self.conn.commit()
+        return cur.lastrowid or cur.rowcount
+
+    # ---- settings ---------------------------------------------------------
+    async def get_settings(self, server_id: int) -> dict[str, Any]:
+        row = await self._one("SELECT * FROM settings WHERE server_id = ?", (server_id,))
+        if row is None:
+            return {"server_id": server_id, "audit_channel_id": None, "admin_role_id": None}
+        return dict(row)
+
+    async def set_setting(self, server_id: int, key: str, value: Optional[int]) -> None:
+        if key not in ("audit_channel_id", "admin_role_id"):
+            raise ValueError(f"unknown setting {key}")
+        await self._run(
+            f"INSERT INTO settings (server_id, {key}) VALUES (?, ?) "
+            f"ON CONFLICT(server_id) DO UPDATE SET {key} = excluded.{key}",
+            (server_id, value),
+        )
+
+    # ---- games ------------------------------------------------------------
+    async def add_game(self, server_id: int, name: str, checker: str) -> int:
+        if checker not in CHECKERS:
+            raise ValueError(f"unknown checker {checker}")
+        return await self._run(
+            "INSERT INTO games (server_id, name, checker, join_fields, created_at) VALUES (?, ?, ?, ?, ?)",
+            (server_id, name.strip(), checker, json.dumps(DEFAULT_JOIN_FIELDS[checker]), now()),
+        )
+
+    async def get_game(self, server_id: int, name: str) -> Optional[aiosqlite.Row]:
+        return await self._one(
+            "SELECT * FROM games WHERE server_id = ? AND name = ?", (server_id, name.strip())
+        )
+
+    async def get_game_by_id(self, game_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM games WHERE id = ?", (game_id,))
+
+    async def list_games(self, server_id: int) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT g.*, (SELECT COUNT(*) FROM guilds WHERE game_id = g.id) AS guild_count "
+            "FROM games g WHERE g.server_id = ? ORDER BY g.name",
+            (server_id,),
+        )
+
+    async def count_guilds_in_game(self, game_id: int) -> int:
+        row = await self._one("SELECT COUNT(*) FROM guilds WHERE game_id = ?", (game_id,))
+        return row[0]
+
+    async def remove_game(self, game_id: int) -> None:
+        await self._run("DELETE FROM games WHERE id = ?", (game_id,))
+
+    # ---- guilds -----------------------------------------------------------
+    async def add_guild(
+        self,
+        server_id: int,
+        game_id: int,
+        name: str,
+        member_role_id: int,
+        officer_role_id: int,
+        officer_plus_role_id: Optional[int] = None,
+    ) -> int:
+        return await self._run(
+            "INSERT INTO guilds (server_id, game_id, name, member_role_id, officer_role_id, "
+            "officer_plus_role_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (server_id, game_id, name.strip(), member_role_id, officer_role_id, officer_plus_role_id, now()),
+        )
+
+    async def get_guild(self, server_id: int, name: str) -> Optional[aiosqlite.Row]:
+        return await self._one(
+            "SELECT gu.*, ga.name AS game_name, ga.checker AS checker FROM guilds gu "
+            "JOIN games ga ON ga.id = gu.game_id WHERE gu.server_id = ? AND gu.name = ?",
+            (server_id, name.strip()),
+        )
+
+    async def get_guild_by_id(self, guild_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one(
+            "SELECT gu.*, ga.name AS game_name, ga.checker AS checker FROM guilds gu "
+            "JOIN games ga ON ga.id = gu.game_id WHERE gu.id = ?",
+            (guild_id,),
+        )
+
+    async def list_guilds(self, server_id: int) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT gu.*, ga.name AS game_name FROM guilds gu JOIN games ga ON ga.id = gu.game_id "
+            "WHERE gu.server_id = ? ORDER BY ga.name, gu.name",
+            (server_id,),
+        )
+
+    async def update_guild(self, guild_id: int, **fields: Any) -> None:
+        unknown = set(fields) - GUILD_EDITABLE
+        if unknown:
+            raise ValueError(f"cannot edit {sorted(unknown)}")
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self._run(f"UPDATE guilds SET {sets} WHERE id = ?", (*fields.values(), guild_id))
+
+    async def remove_guild(self, guild_id: int) -> None:
+        await self._run("DELETE FROM guilds WHERE id = ?", (guild_id,))
+
+    # ---- officers ---------------------------------------------------------
+    async def get_officer(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one(
+            "SELECT * FROM officers WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        )
+
+    async def list_officers(self, guild_id: int) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT * FROM officers WHERE guild_id = ? ORDER BY level DESC, added_at", (guild_id,)
+        )
+
+    async def set_officer(self, server_id: int, guild_id: int, user_id: int, level: str, added_by: int) -> None:
+        """Insert an officer, or change the level of an existing one."""
+        await self._run(
+            "INSERT INTO officers (server_id, guild_id, user_id, level, added_by, added_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id) DO UPDATE SET level = excluded.level",
+            (server_id, guild_id, user_id, level, added_by, now()),
+        )
+
+    async def remove_officer(self, guild_id: int, user_id: int) -> None:
+        await self._run("DELETE FROM officers WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
+
+    # ---- members (read-only helpers used by phase 1) ------------------------
+    async def list_member_ids(self, guild_id: int) -> list[int]:
+        rows = await self._all("SELECT user_id FROM members WHERE guild_id = ?", (guild_id,))
+        return [r["user_id"] for r in rows]
+
+    async def count_members(self, guild_id: int) -> int:
+        row = await self._one("SELECT COUNT(*) FROM members WHERE guild_id = ?", (guild_id,))
+        return row[0]
+
+    # ---- audit ------------------------------------------------------------
+    async def add_audit(
+        self, server_id: int, actor_id: Optional[int], action: str, target: str = "", details: str = ""
+    ) -> int:
+        return await self._run(
+            "INSERT INTO audit_log (server_id, actor_id, action, target, details, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (server_id, actor_id, action, target, details, now()),
+        )
+
+    async def recent_audit(self, server_id: int, limit: int = 20) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT * FROM audit_log WHERE server_id = ? ORDER BY id DESC LIMIT ?", (server_id, limit)
+        )
