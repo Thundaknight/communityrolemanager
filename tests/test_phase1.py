@@ -380,10 +380,10 @@ def test_role_swap_and_missing_role_warning():
 
         # Changing the Officer+ role moves existing holders across.
         i = env.interaction(env.admin)
-        await guilds.roles.callback(guilds, i, "SNOW", None, None, env.guild.role(31), False)
+        await guilds.roles.callback(guilds, i, "SNOW", officer_plus_role=env.guild.role(31))
         assert lead.role_ids() == [20, 31]
         # Clearing it removes the role but keeps the level.
-        await guilds.roles.callback(guilds, env.interaction(env.admin), "SNOW", None, None, None, True)
+        await guilds.roles.callback(guilds, env.interaction(env.admin), "SNOW", clear_officer_plus_role=True)
         assert lead.role_ids() == [20]
         row = await env.db.get_guild(SERVER, "SNOW")
         assert row["officer_plus_role_id"] is None

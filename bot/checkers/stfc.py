@@ -106,7 +106,7 @@ class StfcChecker(Checker):
     def __init__(self, sources: Optional[list[Callable[[str], Awaitable[str]]]] = None):
         self._sources = sources
 
-    def parse_link(self, ingame_id: str, server: Optional[int]) -> str:
+    def parse_link(self, ingame_id: str, server: Optional[int], region: Optional[str] = None) -> str:
         if server is None:
             raise ValueError("STFC needs the server number too, so the wrong server can't be matched.")
         if not 1 <= server <= 99999:

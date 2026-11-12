@@ -21,7 +21,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from ..checkers import CheckError, get_checker, get_roster, normalize_name
+from ..checkers import CheckError, get_checker, get_roster
 from ..common import BotError, guild_autocomplete, is_officer_or_admin, require_guild
 
 log = logging.getLogger("rolebot")
@@ -75,25 +75,25 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
         return result
     try:
         api = await get_roster(checker, guild_row["ingame_link"], max_age=0 if fresh else 600)
+        not_in_game: list[tuple[int, str]] = []
+        matched: set[int] = set()
+        for m in roster:
+            entry = await checker.find(api, m["ingame_name"], json.loads(m["extra"] or "{}"))
+            if entry is None:
+                not_in_game.append((m["user_id"], m["ingame_name"]))
+            else:
+                matched.add(id(entry))
     except CheckError as exc:
         result.api_note = f"In-game comparison skipped: {exc}."
         return result
     except Exception as exc:
-        log.exception("Roster fetch crashed for %s", guild_row["name"])
+        log.exception("Roster comparison crashed for %s", guild_row["name"])
         result.api_note = f"In-game comparison skipped: {type(exc).__name__}."
         return result
 
     result.api_label = f"{api.label} (server {api.server})" if api.server is not None else api.label
-    matched: set[str] = set()
-    for m in roster:
-        entry = checker.find(api, m["ingame_name"], json.loads(m["extra"] or "{}"))
-        if entry is None:
-            result.not_in_game.append((m["user_id"], m["ingame_name"]))
-        else:
-            matched.add(normalize_name(entry.name))
-    result.unregistered_in_game = sorted(
-        (e.name for e in api.entries if normalize_name(e.name) not in matched), key=str.casefold
-    )
+    result.not_in_game = not_in_game
+    result.unregistered_in_game = sorted((e.name for e in api.entries if id(e) not in matched), key=str.casefold)
     return result
 
 

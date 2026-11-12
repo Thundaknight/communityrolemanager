@@ -2,9 +2,10 @@
 
 Discord bot that manages guild and alliance roles for the Arctic Academy server.
 
-**Built so far (phases 1 to 4):** admin commands with an audit log; the full join flow; manual
-roster tools; and the Star Trek Fleet Command roster check through stfc.pro, shown on every
-application and run daily. SWGOH and WoW: Forever checks come in phases 5 and 6.
+**Built so far (all six phases):** admin commands with an audit log; the full join flow; manual
+roster tools; and roster checks for Star Trek Fleet Command (stfc.pro), Star Wars: Galaxy of
+Heroes (swgoh-comlink) and World of Warcraft: Forever (Battle.net), shown on every application
+and run daily.
 
 ## Setup
 
@@ -38,7 +39,7 @@ The bot only makes outbound connections; no ports need opening.
 ```
 /config auditlog channel:#bot-log
 /game add name:STFC checker:stfc
-/guild add game:STFC name:SNOW member_role:@SNOW officer_role:@SNOW Officer officer_plus_role:@SNOW Lead
+/guild add game:STFC name:SNOW member_role:@SNOW officer_role:@SNOW Officer officer_plus_role:@SNOW Lead initiate_role:@SNOW Initiate
 /guild channels guild:SNOW applications:#snow-apps welcome:#snow-chat officer:#snow-officers
 /officer level guild:SNOW member:@someone level:officer+
 /officer add guild:SNOW member:@someone-else
@@ -46,12 +47,21 @@ The bot only makes outbound connections; no ports need opening.
 /guild panel guild:SNOW channel:#join-snow
 ```
 
+## Initiate role
+
+If Discord's onboarding gives newcomers an "initiate" role so they can see a guild's application
+channel, set it on the guild with `initiate_role` in `/guild add`, or later with
+`/guild roles guild:SNOW initiate_role:@SNOW Initiate`. The bot then removes that role when the
+player is approved or added with `/addplayer`. A denied player keeps it, so they can apply again.
+The bot never gives the initiate role; onboarding does that.
+
 ## How joining works
 
 1. A member clicks **Join** on the guild's panel and fills in the form for that game.
 2. The application appears in the guild's applications channel with **Approve** and **Deny**.
    Only that guild's officers, Officer+ and admins can press them.
-3. **Approve** gives the member role, records the player and posts the welcome message. If the
+3. **Approve** gives the member role, removes the guild's initiate role if one is set, records the
+   player and posts the welcome message. If the
    player was in another guild of the same game, they are moved and that guild's officers are told.
 4. **Deny** offers an optional reason, kept for officers and the audit log. The player is never
    messaged and can apply again.
@@ -90,15 +100,84 @@ docker exec arctic-role-bot python -m bot.checkers.stfc 717 2549187814 "[SNOW]St
 If that reports a blocked or failed request, set `BROWSERLESS_URL` in `.env` and the bot will
 fetch the same page through your Browserless container instead.
 
+## SWGOH roster check (swgoh-comlink)
+
+SWGOH has no public API of its own, so the bot uses
+[swgoh-comlink](https://github.com/swgoh-utils/swgoh-comlink), which needs no game login.
+Comlink is **built into the bot's container**: the image downloads the official release during
+the build (checksum verified) and the bot runs it in the background, restarts it if it stops, and
+keeps it reachable only from inside the container. Switch it on with one line in `.env`:
+
+```
+ENABLE_COMLINK=true
+```
+
+then `docker compose up -d --build`. The log should show `Built-in Comlink is listening`.
+Comlink's own lines appear in the same log, prefixed `rolebot.comlink`. The built-in program is
+for x64 servers (Unraid is). To update Comlink, change `COMLINK_VERSION` and `COMLINK_SHA256`
+at the top of the `Dockerfile` and rebuild.
+
+Link a guild with its guild ID (the code in its swgoh.gg address) or, more simply, the ally code
+of anyone in the guild:
+
+```
+/game add name:SWGOH checker:swgoh
+/guild link guild:Rogue ingame_id:123-456-789
+```
+
+Players are matched on **ally code**, because SWGOH names are not unique. The Join form for an
+SWGOH guild asks for it, and `/addplayer` takes it in `extra`. A player registered without an
+ally code is matched by name instead. Applications, the daily check and `/rostercheck` then work
+the same way as for STFC.
+
+Test it from the server (first value: guild ID or a member's ally code; second: the ally code to
+look up):
+
+```bash
+docker exec arctic-role-bot python -m bot.checkers.swgoh 123456789 123456789
+```
+
+## WoW: Forever roster check (Battle.net)
+
+**Blizzard had not documented the Forever API when this was written (November 2026).** The
+check is built from a community write-up of what works, and the layout of Blizzard's answer is
+an informed assumption. Expect to adjust it after the first real test; the bot reports which
+fields it received when it can't read an answer.
+
+Setup:
+
+1. Sign in at <https://develop.battle.net/access/clients> with your Battle.net account and create
+   a client (any name; no redirect URL is needed).
+2. Put its ID and secret in `.env` as `BATTLENET_CLIENT_ID` and `BATTLENET_CLIENT_SECRET`, then
+   `docker compose up -d`.
+3. In Discord:
+
+```
+/game add name:WoW Forever checker:wowforever
+/guild link guild:Wardens ingame_id:Frost Wardens region:eu
+```
+
+Forever has no realms, so a guild is identified by its exact name and region (us, eu, kr, tw).
+The Join form asks for the character's first name and surname, and both must match. A character
+only appears in Blizzard's data from level 10 and after logging out, so a new character shows as
+not found for a while; the result says so.
+
+Test it from the server. `--raw` also prints the field names Blizzard sent, which is what to
+send back if the result looks wrong:
+
+```bash
+docker exec arctic-role-bot python -m bot.checkers.wowforever eu "Frost Wardens" "Firstname Surname" --raw
+```
+
 ## Commands
 
 | Command | Who | What it does |
 | --- | --- | --- |
 | `/game add`, `/game remove`, `/game list` | Admin | Manage games and their API checker choice |
-| `/guild add` | Admin | Create a guild with its member, officer and optional Officer+ roles |
-| `/guild roles` | Admin | Change any of the three roles; existing holders are moved across |
+| `/guild add` | Admin | Create a guild with its member and officer roles, plus optional Officer+ and initiate roles |
+| `/guild roles` | Admin | Change the member, officer, Officer+ or initiate role; existing holders of the first three are moved across |
 | `/guild channels` | Admin | Set the application, welcome and officer channels |
-| `/guild link guild ingame_id server` | Admin | Link to the in-game alliance; verified against stfc.pro, server included |
+| `/guild link guild ingame_id [server] [region]` | Admin | Link to the in-game guild or alliance, verified against the game's data. STFC needs `server`; WoW: Forever needs `region` |
 | `/guild panel` | Admin | Post the Join/Leave panel; replaces the guild's previous panel |
 | `/guild list`, `/guild remove` | Admin | List guilds; delete one after confirmation |
 | `/guild welcome`, `/guild info` | Officer+, Admin | Edit the welcome message; view settings |

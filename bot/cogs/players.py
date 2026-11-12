@@ -137,7 +137,12 @@ class Players(commands.Cog):
         warnings = await enforce_one_guild_per_game(bot, interaction.guild, row, member, interaction.user)
         await bot.db.add_member(interaction.guild_id, row["id"], member.id, name, extras, "manual", interaction.user.id)
         warnings.extend(
-            await change_roles(member, add=[row["member_role_id"]], reason=f"Added to {row['name']} by {interaction.user}")
+            await change_roles(
+                member,
+                add=[row["member_role_id"]],
+                remove=[row["initiate_role_id"]],
+                reason=f"Added to {row['name']} by {interaction.user}",
+            )
         )
         # An application they already had waiting is now moot: close it as approved.
         pending = await bot.db.get_pending_application(row["id"], member.id)

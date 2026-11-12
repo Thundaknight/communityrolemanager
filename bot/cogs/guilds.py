@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Optional
+from typing import Literal, Optional
 
 import discord
 from discord import app_commands
@@ -132,6 +132,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         member_role="Role given to approved players",
         officer_role="Role given to this guild's officers",
         officer_plus_role="Optional separate role for Officer+",
+        initiate_role="Optional role from onboarding that is removed once a player is approved",
     )
     @app_commands.autocomplete(game=game_autocomplete)
     async def add(
@@ -142,9 +143,12 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         member_role: discord.Role,
         officer_role: discord.Role,
         officer_plus_role: Optional[discord.Role] = None,
+        initiate_role: Optional[discord.Role] = None,
     ):
         await require_admin(self.bot, interaction)
         game_row = await require_game(self.bot, interaction, game)
+        if initiate_role is not None and initiate_role.id in (member_role.id, officer_role.id):
+            raise BotError("The initiate role must be different from the member and officer roles.")
         try:
             await self.bot.db.add_guild(
                 interaction.guild_id,
@@ -153,6 +157,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
                 member_role.id,
                 officer_role.id,
                 officer_plus_role.id if officer_plus_role else None,
+                initiate_role.id if initiate_role else None,
             )
         except sqlite3.IntegrityError:
             raise BotError(f"A guild called **{name}** already exists.")
@@ -163,17 +168,24 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             "Guild added",
             name,
             f"Game: {game_row['name']}\nMember: {member_role.mention}\nOfficer: {officer_role.mention}\n"
-            f"Officer+: {officer_plus_role.mention if officer_plus_role else 'not set'}",
+            f"Officer+: {officer_plus_role.mention if officer_plus_role else 'not set'}\n"
+            f"Initiate: {initiate_role.mention if initiate_role else 'not set'}",
         )
         text = (
             f"Created **{name}** under **{game_row['name']}**.\n"
             f"Next: `/guild channels` to set its channels, then `/officer add` to assign officers."
         )
-        warnings = hierarchy_warnings(interaction.guild, [member_role, officer_role, officer_plus_role])
+        warnings = hierarchy_warnings(interaction.guild, [member_role, officer_role, officer_plus_role, initiate_role])
+        if initiate_role is None:
+            text += "\nNo initiate role is set. If onboarding gives one, add it with `/guild roles`."
         await interaction.response.send_message(with_warnings(text, warnings), ephemeral=True)
 
     @app_commands.command(name="roles", description="Change a guild's member, officer or Officer+ role")
-    @app_commands.describe(clear_officer_plus_role="Set to True to remove the separate Officer+ role")
+    @app_commands.describe(
+        initiate_role="Role from onboarding that is removed once a player is approved",
+        clear_officer_plus_role="Set to True to remove the separate Officer+ role",
+        clear_initiate_role="Set to True to stop removing an initiate role on approval",
+    )
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def roles(
         self,
@@ -182,7 +194,9 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         member_role: Optional[discord.Role] = None,
         officer_role: Optional[discord.Role] = None,
         officer_plus_role: Optional[discord.Role] = None,
+        initiate_role: Optional[discord.Role] = None,
         clear_officer_plus_role: bool = False,
+        clear_initiate_role: bool = False,
     ):
         await require_admin(self.bot, interaction)
         row = await require_guild(self.bot, interaction, guild)
@@ -197,13 +211,22 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             changes["officer_plus_role_id"] = officer_plus_role.id
         if clear_officer_plus_role and row["officer_plus_role_id"] is not None:
             changes["officer_plus_role_id"] = None
+        if initiate_role and clear_initiate_role:
+            raise BotError("Choose either a new initiate role or clearing it, not both.")
+        if initiate_role and initiate_role.id != row["initiate_role_id"]:
+            changes["initiate_role_id"] = initiate_role.id
+        if clear_initiate_role and row["initiate_role_id"] is not None:
+            changes["initiate_role_id"] = None
+        final = {k: changes.get(k, row[k]) for k in ("member_role_id", "officer_role_id", "initiate_role_id")}
+        if final["initiate_role_id"] in (final["member_role_id"], final["officer_role_id"]):
+            raise BotError("The initiate role must be different from the member and officer roles.")
         if not changes:
             raise BotError("Nothing to change. Pick at least one new role.")
 
         # Swapping roles on existing holders can take a while.
         await interaction.response.defer(ephemeral=True, thinking=True)
         await self.bot.db.update_guild(row["id"], **changes)
-        warnings = hierarchy_warnings(interaction.guild, [member_role, officer_role, officer_plus_role])
+        warnings = hierarchy_warnings(interaction.guild, [member_role, officer_role, officer_plus_role, initiate_role])
         reason = f"{row['name']} roles changed by {interaction.user}"
         moved = 0
 
@@ -273,8 +296,9 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
 
     @app_commands.command(name="link", description="Link a guild to its in-game guild or alliance for roster checks")
     @app_commands.describe(
-        ingame_id="STFC: the alliance's stfc.pro ID or page address. Leave empty to unlink.",
-        server="STFC: the alliance's server number, so the wrong server can never be matched",
+        ingame_id="STFC: stfc.pro alliance ID/address. SWGOH: guild ID or ally code. WoW: guild name. Empty = unlink",
+        region="WoW: Forever only: the region the guild plays in",
+        server="STFC only: the alliance's server number, so the wrong server can never be matched",
     )
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def link(
@@ -283,6 +307,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         guild: str,
         ingame_id: Optional[app_commands.Range[str, 1, 200]] = None,
         server: Optional[app_commands.Range[int, 1, 99999]] = None,
+        region: Optional[Literal["us", "eu", "kr", "tw"]] = None,
     ):
         await require_admin(self.bot, interaction)
         row = await require_guild(self.bot, interaction, guild)
@@ -308,15 +333,17 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             return
 
         try:
-            value = checker.parse_link(ingame_id, server)
+            value = checker.parse_link(ingame_id, server, region)
         except ValueError as exc:
             raise BotError(str(exc))
         # Confirm the link against the game's own data before saving it.
         await interaction.response.defer(ephemeral=True, thinking=True)
         warnings = []
         try:
+            value = await checker.resolve_link(value)
             roster = await get_roster(checker, value, max_age=0)
-            found = f"**{roster.label}** on server {roster.server}, {len(roster.entries)} members"
+            where = f" on server {roster.server}" if roster.server is not None else ""
+            found = f"**{roster.label}**{where}, {len(roster.entries)} members"
         except LinkMismatch as exc:
             raise BotError(f"Not linked. {str(exc)[0].upper()}{str(exc)[1:]}.")
         except CheckError as exc:
@@ -378,6 +405,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         embed.add_field(name="Member role", value=_role(row["member_role_id"]))
         embed.add_field(name="Officer role", value=_role(row["officer_role_id"]))
         embed.add_field(name="Officer+ role", value=_role(row["officer_plus_role_id"]))
+        embed.add_field(name="Initiate role (removed on approval)", value=_role(row["initiate_role_id"]))
         embed.add_field(name="Applications", value=_channel(row["applications_channel_id"]))
         embed.add_field(name="Welcome", value=_channel(row["welcome_channel_id"]))
         embed.add_field(name="Officer channel", value=_channel(row["officer_channel_id"]))

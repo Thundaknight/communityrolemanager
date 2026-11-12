@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever")
 
@@ -124,13 +124,17 @@ CREATE TABLE audit_log (
 );
 """
 
-MIGRATIONS = {1: _SCHEMA_V1}
+# v2: the "initiate" role Discord onboarding hands out, removed once a player is approved.
+_SCHEMA_V2 = "ALTER TABLE guilds ADD COLUMN initiate_role_id INTEGER;"
+
+MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
     "member_role_id",
     "officer_role_id",
     "officer_plus_role_id",
+    "initiate_role_id",
     "applications_channel_id",
     "welcome_channel_id",
     "officer_channel_id",
@@ -246,11 +250,15 @@ class Database:
         member_role_id: int,
         officer_role_id: int,
         officer_plus_role_id: Optional[int] = None,
+        initiate_role_id: Optional[int] = None,
     ) -> int:
         return await self._run(
             "INSERT INTO guilds (server_id, game_id, name, member_role_id, officer_role_id, "
-            "officer_plus_role_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (server_id, game_id, name.strip(), member_role_id, officer_role_id, officer_plus_role_id, now()),
+            "officer_plus_role_id, initiate_role_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                server_id, game_id, name.strip(), member_role_id, officer_role_id,
+                officer_plus_role_id, initiate_role_id, now(),
+            ),
         )
 
     async def get_guild(self, server_id: int, name: str) -> Optional[aiosqlite.Row]:

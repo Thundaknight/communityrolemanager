@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from . import comlink_proc
 from .common import BotError
 from .db import Database
 
@@ -81,6 +82,10 @@ class RoleBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         self.db = await Database.open(self.config.db_path)
+        if comlink_proc.enabled():
+            # SWGOH roster checks use Comlink, which runs inside this container.
+            self.comlink = comlink_proc.EmbeddedComlink()
+            await self.comlink.start()
         await self.load_all()
         # Sync to the one server only, so command changes appear immediately.
         guild = discord.Object(id=self.config.guild_id)
@@ -94,6 +99,8 @@ class RoleBot(commands.Bot):
             log.warning("I am not in server %s. Invite me there or fix GUILD_ID.", self.config.guild_id)
 
     async def close(self) -> None:
+        if getattr(self, "comlink", None) is not None:
+            await self.comlink.stop()
         if getattr(self, "db", None) is not None:
             await self.db.close()
         await super().close()

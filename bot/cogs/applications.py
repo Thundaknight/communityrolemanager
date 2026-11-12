@@ -484,9 +484,13 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
 
         extra = {d["key"]: d["value"] for d in details if d["key"] != "name"}
         await bot.db.add_member(guild.id, guild_row["id"], member.id, ingame, extra, "application", interaction.user.id)
+        # The onboarding "initiate" role has done its job once the player is in.
         warnings.extend(
             await change_roles(
-                member, add=[guild_row["member_role_id"]], reason=f"Approved into {guild_row['name']} by {interaction.user}"
+                member,
+                add=[guild_row["member_role_id"]],
+                remove=[guild_row["initiate_role_id"]],
+                reason=f"Approved into {guild_row['name']} by {interaction.user}",
             )
         )
 
