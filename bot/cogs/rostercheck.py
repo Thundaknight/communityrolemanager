@@ -77,6 +77,7 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
         api = await get_roster(checker, guild_row["ingame_link"], max_age=0 if fresh else 600)
         not_in_game: list[tuple[int, str]] = []
         matched: set[int] = set()
+        await checker.prepare(api, [m["ingame_name"] for m in roster])
         for m in roster:
             entry = await checker.find(api, m["ingame_name"], json.loads(m["extra"] or "{}"))
             if entry is None:
@@ -94,6 +95,11 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
     result.api_label = f"{api.label} (server {api.server})" if api.server is not None else api.label
     result.not_in_game = not_in_game
     result.unregistered_in_game = sorted((e.name for e in api.entries if id(e) not in matched), key=str.casefold)
+    if not api.complete:
+        result.api_note = (
+            f"{guild_row['game_name']} publishes no member list, so members who haven't registered "
+            "here can't be listed."
+        )
     return result
 
 

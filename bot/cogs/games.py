@@ -15,6 +15,7 @@ CHECKER_LABEL = {
     "stfc": "Star Trek Fleet Command (stfc.pro)",
     "swgoh": "Star Wars: Galaxy of Heroes (Comlink)",
     "wowforever": "World of Warcraft: Forever (Battle.net)",
+    "eve": "EVE Online (ESI)",
 }
 
 
@@ -29,7 +30,7 @@ class Games(commands.GroupCog, group_name="game", group_description="Manage the 
         self,
         interaction: discord.Interaction,
         name: app_commands.Range[str, 1, 60],
-        checker: Literal["none", "stfc", "swgoh", "wowforever"] = "none",
+        checker: Literal["none", "stfc", "swgoh", "wowforever", "eve"] = "none",
     ):
         await require_admin(self.bot, interaction)
         try:
@@ -50,7 +51,7 @@ class Games(commands.GroupCog, group_name="game", group_description="Manage the 
         interaction: discord.Interaction,
         game: str,
         new_name: Optional[app_commands.Range[str, 1, 60]] = None,
-        checker: Optional[Literal["none", "stfc", "swgoh", "wowforever"]] = None,
+        checker: Optional[Literal["none", "stfc", "swgoh", "wowforever", "eve"]] = None,
     ):
         await require_admin(self.bot, interaction)
         row = await require_game(self.bot, interaction, game)

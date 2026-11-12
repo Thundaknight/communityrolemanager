@@ -15,7 +15,7 @@ import aiosqlite
 
 SCHEMA_VERSION = 3
 
-CHECKERS = ("none", "stfc", "swgoh", "wowforever")
+CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
 # Join-form fields per checker. Stored on the game row as JSON so a game's
 # form can be changed later without touching code.
@@ -26,6 +26,7 @@ DEFAULT_JOIN_FIELDS: dict[str, list[dict[str, Any]]] = {
         {"key": "name", "label": "SWGOH player name", "required": True},
         {"key": "ally_code", "label": "Ally code (9 digits)", "required": True},
     ],
+    "eve": [{"key": "name", "label": "EVE character name", "required": True}],
     "wowforever": [
         {"key": "name", "label": "Character first name", "required": True},
         {"key": "surname", "label": "Character surname", "required": True},

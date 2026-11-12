@@ -37,6 +37,11 @@ class Roster:
     label: str                      # e.g. "[SNOW] The Arctic Academy"
     server: Optional[int]
     entries: list[RosterEntry] = field(default_factory=list)
+    # False when the game publishes no member list (EVE): players are then looked up one by
+    # one, and members who haven't registered can't be listed.
+    complete: bool = True
+    member_count: Optional[int] = None
+    ref: str = ""                   # the link this roster was fetched for
 
 
 def normalize_name(name: str) -> str:
@@ -68,6 +73,13 @@ class Checker:
 
     async def fetch(self, link: str) -> Roster:
         raise NotImplementedError
+
+    async def prepare(self, roster: Roster, names: list[str]) -> None:
+        """Called before many `find` calls, so a checker can look players up in bulk."""
+
+    def miss_reason(self, name: str, extra: dict) -> str:
+        """Why the last `find` for this player came back empty, if the checker knows."""
+        return ""
 
     async def find(self, roster: Roster, name: str, extra: dict) -> Optional[RosterEntry]:
         """Find one player in a roster. May raise CheckError if a lookup it needs fails."""
@@ -120,11 +132,14 @@ async def check_player(checker: Checker, link: str, name: str, extra: dict) -> d
     except Exception as exc:  # a checker bug must never block an application
         return {"status": "error", "text": f"Check failed: {type(exc).__name__}"}
     if entry is None:
-        return {
-            "status": "not_found",
-            "text": f"Not found in {_where(roster)}. {len(roster.entries)} members checked."
-            + (f" {checker.not_found_hint}" if checker.not_found_hint else ""),
-        }
+        if roster.complete:
+            text = f"Not found in {_where(roster)}. {len(roster.entries)} members checked."
+        else:
+            text = f"Not in {_where(roster)}."
+        for extra_text in (checker.miss_reason(name, extra), checker.not_found_hint):
+            if extra_text:
+                text += f" {extra_text}"
+        return {"status": "not_found", "text": text}
     text = f"Found in {_where(roster)}"
     if entry.detail:
         text += f": {entry.detail}"
@@ -133,4 +148,4 @@ async def check_player(checker: Checker, link: str, name: str, extra: dict) -> d
     return {"status": "found", "text": text + ".", "level": entry.level}
 
 
-from . import stfc, swgoh, wowforever  # noqa: E402,F401  (each registers itself)
+from . import eve, stfc, swgoh, wowforever  # noqa: E402,F401  (each registers itself)

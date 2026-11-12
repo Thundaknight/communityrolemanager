@@ -176,6 +176,33 @@ send back if the result looks wrong:
 docker exec arctic-role-bot python -m bot.checkers.wowforever eu "Frost Wardens" "Firstname Surname" --raw
 ```
 
+## EVE Online check (ESI)
+
+EVE's public API needs no account, key or extra container. Optionally set `EVE_CONTACT` in `.env`
+to an email address or Discord name; CCP asks every app to identify who runs it.
+
+```
+/game add name:EVE Online checker:eve
+/guild link guild:YourCorp ingame_id:Exact Corporation Name
+```
+
+- Link by the corporation's or alliance's **exact name** (a ticker won't work). Start with
+  `alliance:` to link an alliance, so any of its corps counts: `ingame_id:alliance:Alliance Name`.
+- The Join form asks for the character's name. Applications show whether that character is in
+  the corp, and if not, which corp they are in.
+- **EVE does not publish a corp's member list**, so unlike the other games the daily check can
+  flag registered players who have left, but cannot list corp members who haven't registered.
+- CCP's data can lag by up to about an hour after someone joins or leaves a corp.
+- The check confirms a character is in the corp. It does not prove the Discord user owns that
+  character; that would need EVE's login and is not built.
+
+This was written from ESI's long-standing public routes without a live test. Confirm it once
+from the server; `--raw` prints what CCP sent:
+
+```bash
+docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" "Character Name" --raw
+```
+
 ## Commands
 
 | Command | Who | What it does |

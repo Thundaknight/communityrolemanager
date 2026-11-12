@@ -315,7 +315,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
 
     @app_commands.command(name="link", description="Link a guild to its in-game guild or alliance for roster checks")
     @app_commands.describe(
-        ingame_id="STFC: stfc.pro alliance ID/address. SWGOH: guild ID or ally code. WoW: guild name. Empty = unlink",
+        ingame_id="STFC: alliance ID/URL. SWGOH: guild ID or ally code. WoW/EVE: guild, corp or alliance name",
         region="WoW: Forever only: the region the guild plays in",
         server="STFC only: the alliance's server number, so the wrong server can never be matched",
     )
@@ -368,7 +368,8 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             value = await checker.resolve_link(value)
             roster = await get_roster(checker, value, max_age=0)
             where = f" on server {roster.server}" if roster.server is not None else ""
-            found = f"**{roster.label}**{where}, {len(roster.entries)} members"
+            count = len(roster.entries) if roster.complete else roster.member_count
+            found = f"**{roster.label}**{where}" + (f", {count} members" if count is not None else "")
         except LinkMismatch as exc:
             raise BotError(f"Not linked. {str(exc)[0].upper()}{str(exc)[1:]}.")
         except CheckError as exc:
