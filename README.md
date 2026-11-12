@@ -173,7 +173,7 @@ docker exec arctic-role-bot python -m bot.checkers.wowforever eu "Frost Wardens"
 
 | Command | Who | What it does |
 | --- | --- | --- |
-| `/game add`, `/game remove`, `/game list` | Admin | Manage games and their API checker choice |
+| `/game add`, `/game edit`, `/game remove`, `/game list` | Admin | Manage games and their API checker. `/game edit` renames a game or changes its checker without touching its guilds or players |
 | `/guild add` | Admin | Create a guild with its member and officer roles, plus optional Officer+ and initiate roles |
 | `/guild roles` | Admin | Change the member, officer, Officer+ or initiate role; existing holders of the first three are moved across |
 | `/guild channels` | Admin | Set the application, welcome and officer channels |

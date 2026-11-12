@@ -234,6 +234,26 @@ class Database:
             (server_id,),
         )
 
+    async def update_game(self, game_id: int, name: Optional[str] = None, checker: Optional[str] = None) -> None:
+        """Rename a game and/or change its checker. A new checker also resets the join form
+        to that checker's fields and clears the game's guild links, whose format is per checker."""
+        if name is not None:
+            await self._run("UPDATE games SET name = ? WHERE id = ?", (name.strip(), game_id))
+        if checker is not None:
+            if checker not in CHECKERS:
+                raise ValueError(f"unknown checker {checker}")
+            await self._run(
+                "UPDATE games SET checker = ?, join_fields = ? WHERE id = ?",
+                (checker, json.dumps(DEFAULT_JOIN_FIELDS[checker]), game_id),
+            )
+            await self._run("UPDATE guilds SET ingame_link = NULL WHERE game_id = ?", (game_id,))
+
+    async def count_linked_guilds_in_game(self, game_id: int) -> int:
+        row = await self._one(
+            "SELECT COUNT(*) FROM guilds WHERE game_id = ? AND ingame_link IS NOT NULL", (game_id,)
+        )
+        return row[0]
+
     async def count_guilds_in_game(self, game_id: int) -> int:
         row = await self._one("SELECT COUNT(*) FROM guilds WHERE game_id = ?", (game_id,))
         return row[0]

@@ -48,6 +48,9 @@ async def comlink_post(path: str, payload: dict) -> Optional[dict]:
     doesn't exist and when the game's servers don't answer it, so None means "couldn't get
     it", and callers word their messages accordingly."""
     base = os.environ.get("COMLINK_URL", "").strip().rstrip("/")
+    if not base and os.environ.get("ENABLE_COMLINK", "").strip().lower() in ("1", "true", "yes", "on"):
+        # The bot's built-in Comlink; this also lets the command-line test find it.
+        base = f"http://127.0.0.1:{os.environ.get('COMLINK_PORT', '3000')}"
     if not base:
         raise CheckError("the SWGOH check is switched off. Set ENABLE_COMLINK=true in .env and restart the bot")
     timeout = aiohttp.ClientTimeout(total=30)

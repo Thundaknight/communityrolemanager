@@ -236,7 +236,7 @@ def test_commands_register():
         top_level = {c.name for c in bot.tree.get_commands() if not hasattr(c, "commands")}
         assert top_level == {"addplayer", "removeplayer", "editplayer", "roster", "whois", "mynames", "rostercheck"}
         expected = {
-            "game add", "game remove", "game list",
+            "game add", "game edit", "game remove", "game list",
             "guild add", "guild roles", "guild channels", "guild link", "guild welcome", "guild panel",
             "guild info", "guild list", "guild remove",
             "officer add", "officer remove", "officer level", "officer list",
