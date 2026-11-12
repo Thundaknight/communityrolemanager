@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from ..checkers import CheckError, LinkMismatch, get_checker, get_roster
 from ..common import (
     DEFAULT_WELCOME,
     LEVEL_LABEL,
@@ -25,6 +26,7 @@ from ..common import (
     with_warnings,
 )
 from ..db import OFFICER_PLUS
+from .applications import panel_embed, panel_view
 
 
 def _role(role_id: Optional[int]) -> str:
@@ -33,6 +35,19 @@ def _role(role_id: Optional[int]) -> str:
 
 def _channel(channel_id: Optional[int]) -> str:
     return f"<#{channel_id}>" if channel_id else "not set"
+
+
+async def delete_panel(guild: discord.Guild, row) -> None:
+    """Remove a guild's existing Join/Leave panel message, if it is still there."""
+    if row["panel_channel_id"] is None or row["panel_message_id"] is None:
+        return
+    channel = guild.get_channel(row["panel_channel_id"])
+    if channel is None:
+        return
+    try:
+        await channel.get_partial_message(row["panel_message_id"]).delete()
+    except discord.HTTPException:
+        pass
 
 
 class WelcomeModal(discord.ui.Modal):
@@ -91,6 +106,7 @@ class ConfirmRemove(discord.ui.View):
             await interaction.response.edit_message(content="That guild was already removed.", view=None)
             return
         await self.bot.db.remove_guild(row["id"])
+        await delete_panel(interaction.guild, row)
         await audit(self.bot, interaction.guild, interaction.user, "Guild removed", row["name"], row["game_name"])
         await interaction.response.edit_message(
             content=f"Removed **{row['name']}** and its officer and player records. Discord roles were left in place.",
@@ -255,27 +271,87 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             with_warnings(f"Updated channels for **{row['name']}**:\n{summary}", warnings), ephemeral=True
         )
 
-    @app_commands.command(name="link", description="Link a guild to its in-game identifier for API checks")
-    @app_commands.describe(ingame_id="e.g. STFC 'server:allianceId', SWGOH guild ID. Leave empty to unlink.")
+    @app_commands.command(name="link", description="Link a guild to its in-game guild or alliance for roster checks")
+    @app_commands.describe(
+        ingame_id="STFC: the alliance's stfc.pro ID or page address. Leave empty to unlink.",
+        server="STFC: the alliance's server number, so the wrong server can never be matched",
+    )
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def link(
         self,
         interaction: discord.Interaction,
         guild: str,
-        ingame_id: Optional[app_commands.Range[str, 1, 100]] = None,
+        ingame_id: Optional[app_commands.Range[str, 1, 200]] = None,
+        server: Optional[app_commands.Range[int, 1, 99999]] = None,
     ):
         await require_admin(self.bot, interaction)
         row = await require_guild(self.bot, interaction, guild)
-        value = ingame_id.strip() if ingame_id else None
+        if not ingame_id or not ingame_id.strip():
+            await self.bot.db.update_guild(row["id"], ingame_link=None)
+            await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], "unlinked")
+            await interaction.response.send_message(
+                f"Unlinked **{row['name']}**. No roster checks will run for it.", ephemeral=True
+            )
+            return
+
+        checker = get_checker(row["checker"])
+        if checker is None:
+            # No checker for this game yet: keep the identifier for when one exists.
+            value = ingame_id.strip()
+            await self.bot.db.update_guild(row["id"], ingame_link=value)
+            await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], value)
+            await interaction.response.send_message(
+                f"Saved `{value}` for **{row['name']}**. {row['game_name']} has no roster check yet, "
+                "so it isn't used for now.",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            value = checker.parse_link(ingame_id, server)
+        except ValueError as exc:
+            raise BotError(str(exc))
+        # Confirm the link against the game's own data before saving it.
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        warnings = []
+        try:
+            roster = await get_roster(checker, value, max_age=0)
+            found = f"**{roster.label}** on server {roster.server}, {len(roster.entries)} members"
+        except LinkMismatch as exc:
+            raise BotError(f"Not linked. {str(exc)[0].upper()}{str(exc)[1:]}.")
+        except CheckError as exc:
+            found = checker.describe_link(value)
+            warnings.append(f"I saved the link but couldn't confirm it right now: {exc}.")
         await self.bot.db.update_guild(row["id"], ingame_link=value)
-        await audit(
-            self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], value or "unlinked"
+        await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], found)
+        await interaction.followup.send(
+            with_warnings(f"Linked **{row['name']}** to {found}.", warnings), ephemeral=True
         )
-        if value:
-            text = f"Linked **{row['name']}** to `{value}`. It will be used once the {row['game_name']} checker is built."
-        else:
-            text = f"Unlinked **{row['name']}**. No API checks will run for it."
-        await interaction.response.send_message(text, ephemeral=True)
+
+    @app_commands.command(name="panel", description="Post a guild's Join/Leave panel in a channel")
+    @app_commands.describe(channel="Where members will see the Join button")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def panel(self, interaction: discord.Interaction, guild: str, channel: discord.TextChannel):
+        await require_admin(self.bot, interaction)
+        row = await require_guild(self.bot, interaction, guild)
+        perms = channel.permissions_for(interaction.guild.me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links):
+            raise BotError(f"I can't post in {channel.mention}. I need View Channel, Send Messages and Embed Links there.")
+        try:
+            message = await channel.send(embed=panel_embed(row), view=panel_view(row["id"]))
+        except discord.HTTPException as exc:
+            raise BotError(f"I couldn't post the panel in {channel.mention}: {exc}")
+        await delete_panel(interaction.guild, row)  # one panel per guild; the old one is replaced
+        await self.bot.db.update_guild(row["id"], panel_channel_id=channel.id, panel_message_id=message.id)
+        await audit(self.bot, interaction.guild, interaction.user, "Panel posted", row["name"], channel.mention)
+        warnings = []
+        if row["applications_channel_id"] is None:
+            warnings.append("No applications channel is set, so Join won't work yet. Use `/guild channels`.")
+        if row["welcome_channel_id"] is None:
+            warnings.append("No welcome channel is set, so approved players won't get a welcome message.")
+        await interaction.response.send_message(
+            with_warnings(f"Posted the panel for **{row['name']}** in {channel.mention}.", warnings), ephemeral=True
+        )
 
     @app_commands.command(name="welcome", description="Edit the welcome message posted when a player is approved")
     @app_commands.autocomplete(guild=guild_autocomplete)
@@ -294,7 +370,11 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         embed = discord.Embed(title=row["name"], colour=discord.Colour.blurple())
         embed.add_field(name="Game", value=row["game_name"])
         embed.add_field(name="Registered players", value=str(players))
-        embed.add_field(name="In-game link", value=f"`{row['ingame_link']}`" if row["ingame_link"] else "not set")
+        checker = get_checker(row["checker"])
+        link_text = "not set"
+        if row["ingame_link"]:
+            link_text = checker.describe_link(row["ingame_link"]) if checker else f"`{row['ingame_link']}`"
+        embed.add_field(name="In-game link", value=link_text)
         embed.add_field(name="Member role", value=_role(row["member_role_id"]))
         embed.add_field(name="Officer role", value=_role(row["officer_role_id"]))
         embed.add_field(name="Officer+ role", value=_role(row["officer_plus_role_id"]))

@@ -47,6 +47,13 @@ async def require_officer_plus(bot: "RoleBot", interaction: discord.Interaction,
     return False
 
 
+async def is_officer_or_admin(bot: "RoleBot", member: discord.Member, guild_id: int) -> bool:
+    """Admins, and officers of either level assigned to this guild."""
+    if await is_admin(bot, member):
+        return True
+    return await bot.db.get_officer(guild_id, member.id) is not None
+
+
 # ---- lookups ----------------------------------------------------------------
 async def require_game(bot: "RoleBot", interaction: discord.Interaction, name: str):
     row = await bot.db.get_game(interaction.guild_id, name)

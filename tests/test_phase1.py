@@ -35,8 +35,40 @@ class FakeRole:
     def is_default(self):
         return False
 
+    @property
+    def members(self):
+        return [m for m in self.guild.members.values() if self in m.roles]
+
     def __ge__(self, other):
         return False
+
+
+class FakeChannel:
+    """Records what was sent, and hands back editable fake messages."""
+
+    def __init__(self, id):
+        self.id = id
+        self.mention = f"<#{id}>"
+        self.sent = []      # (text, kwargs) for every send
+        self.messages = {}  # message id -> fake message
+        self.fail = False
+
+    def permissions_for(self, member):
+        return SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+
+    def _message(self, mid):
+        if mid not in self.messages:
+            self.messages[mid] = SimpleNamespace(id=mid, edit=AsyncMock(), reply=AsyncMock(), delete=AsyncMock())
+        return self.messages[mid]
+
+    async def send(self, content=None, **kwargs):
+        if self.fail:
+            raise discord.HTTPException(MagicMock(status=403, reason="Forbidden"), "Missing Access")
+        self.sent.append((content, kwargs))
+        return self._message(self.id * 1000 + len(self.sent))
+
+    def get_partial_message(self, mid):
+        return self._message(mid)
 
 
 class FakeGuild:
@@ -44,13 +76,16 @@ class FakeGuild:
         self.id = SERVER
         self.roles = {}
         self.members = {}
+        self.channels = {}
         self.audit_channel = SimpleNamespace(send=AsyncMock())
         self.me = SimpleNamespace(
             guild_permissions=SimpleNamespace(manage_roles=True), top_role=FakeRole(999)
         )
 
     def role(self, id):
-        return self.roles.setdefault(id, FakeRole(id))
+        role = self.roles.setdefault(id, FakeRole(id))
+        role.guild = self
+        return role
 
     def get_role(self, id):
         return self.roles.get(id)
@@ -59,7 +94,10 @@ class FakeGuild:
         return self.members.get(id)
 
     def get_channel(self, id):
-        return self.audit_channel
+        return self.channels.get(id, self.audit_channel)
+
+    def channel(self, id):
+        return self.channels.setdefault(id, FakeChannel(id))
 
 
 class FakeMember(discord.Member):
@@ -76,6 +114,7 @@ class FakeMember(discord.Member):
     roles = property(lambda s: s._fake.roles)
     bot = property(lambda s: False)
     mention = property(lambda s: f"<@{s._fake.id}>")
+    display_name = property(lambda s: f"Nick{s._fake.id}")
     guild_permissions = property(lambda s: SimpleNamespace(manage_guild=s._fake.manage_guild))
 
     def __str__(self):
@@ -109,7 +148,9 @@ class Env:
         i.guild = self.guild
         i.user = user
         i.client = self.bot
+        i.response.is_done = MagicMock(return_value=False)
         i.response.send_message = AsyncMock()
+        i.response.edit_message = AsyncMock()
         i.response.send_modal = AsyncMock()
         i.response.defer = AsyncMock()
         i.followup.send = AsyncMock()
@@ -192,9 +233,11 @@ def test_commands_register():
         found = {
             f"{g.name} {c.name}" for g in bot.tree.get_commands() for c in getattr(g, "commands", [])
         }
+        top_level = {c.name for c in bot.tree.get_commands() if not hasattr(c, "commands")}
+        assert top_level == {"addplayer", "removeplayer", "editplayer", "roster", "whois", "mynames", "rostercheck"}
         expected = {
             "game add", "game remove", "game list",
-            "guild add", "guild roles", "guild channels", "guild link", "guild welcome",
+            "guild add", "guild roles", "guild channels", "guild link", "guild welcome", "guild panel",
             "guild info", "guild list", "guild remove",
             "officer add", "officer remove", "officer level", "officer list",
             "config auditlog", "config adminrole", "config show",

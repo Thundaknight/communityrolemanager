@@ -184,6 +184,12 @@ class Database:
         await self.conn.commit()
         return cur.lastrowid or cur.rowcount
 
+    async def _count(self, sql: str, params: Iterable[Any] = ()) -> int:
+        """Run a write and return how many rows it changed."""
+        cur = await self.conn.execute(sql, tuple(params))
+        await self.conn.commit()
+        return cur.rowcount
+
     # ---- settings ---------------------------------------------------------
     async def get_settings(self, server_id: int) -> dict[str, Any]:
         row = await self._one("SELECT * FROM settings WHERE server_id = ?", (server_id,))
@@ -303,7 +309,7 @@ class Database:
     async def remove_officer(self, guild_id: int, user_id: int) -> None:
         await self._run("DELETE FROM officers WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
 
-    # ---- members (read-only helpers used by phase 1) ------------------------
+    # ---- members ----------------------------------------------------------
     async def list_member_ids(self, guild_id: int) -> list[int]:
         rows = await self._all("SELECT user_id FROM members WHERE guild_id = ?", (guild_id,))
         return [r["user_id"] for r in rows]
@@ -311,6 +317,126 @@ class Database:
     async def count_members(self, guild_id: int) -> int:
         row = await self._one("SELECT COUNT(*) FROM members WHERE guild_id = ?", (guild_id,))
         return row[0]
+
+    async def get_member(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one(
+            "SELECT * FROM members WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        )
+
+    async def add_member(
+        self,
+        server_id: int,
+        guild_id: int,
+        user_id: int,
+        ingame_name: str,
+        extra: dict[str, Any],
+        source: str,
+        added_by: Optional[int],
+    ) -> None:
+        """Insert a roster entry, or replace the in-game details of an existing one."""
+        await self._run(
+            "INSERT INTO members (server_id, guild_id, user_id, ingame_name, extra, source, added_by, added_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id) DO UPDATE SET ingame_name = excluded.ingame_name, "
+            "extra = excluded.extra, source = excluded.source, added_by = excluded.added_by, "
+            "added_at = excluded.added_at",
+            (server_id, guild_id, user_id, ingame_name, json.dumps(extra), source, added_by, now()),
+        )
+
+    async def remove_member(self, guild_id: int, user_id: int) -> int:
+        return await self._count("DELETE FROM members WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
+
+    async def memberships_in_game(self, game_id: int, user_id: int) -> list[aiosqlite.Row]:
+        """Every guild of one game the user is registered in (used for the one-guild-per-game rule)."""
+        return await self._all(
+            "SELECT m.*, gu.name AS guild_name, gu.member_role_id, gu.officer_channel_id FROM members m "
+            "JOIN guilds gu ON gu.id = m.guild_id WHERE gu.game_id = ? AND m.user_id = ?",
+            (game_id, user_id),
+        )
+
+    async def list_members(self, guild_id: int) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT * FROM members WHERE guild_id = ? ORDER BY ingame_name COLLATE NOCASE", (guild_id,)
+        )
+
+    async def update_member(self, guild_id: int, user_id: int, ingame_name: str, extra: dict[str, Any]) -> int:
+        return await self._count(
+            "UPDATE members SET ingame_name = ?, extra = ? WHERE guild_id = ? AND user_id = ?",
+            (ingame_name, json.dumps(extra), guild_id, user_id),
+        )
+
+    async def memberships_of_user(self, server_id: int, user_id: int) -> list[aiosqlite.Row]:
+        """Every roster entry a user has, with guild and game details."""
+        return await self._all(
+            "SELECT m.*, gu.name AS guild_name, gu.member_role_id, gu.officer_channel_id, "
+            "ga.name AS game_name FROM members m JOIN guilds gu ON gu.id = m.guild_id "
+            "JOIN games ga ON ga.id = gu.game_id WHERE m.server_id = ? AND m.user_id = ? "
+            "ORDER BY ga.name, gu.name",
+            (server_id, user_id),
+        )
+
+    async def officer_posts_of_user(self, server_id: int, user_id: int) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT o.*, gu.name AS guild_name FROM officers o JOIN guilds gu ON gu.id = o.guild_id "
+            "WHERE o.server_id = ? AND o.user_id = ?",
+            (server_id, user_id),
+        )
+
+    # ---- applications -------------------------------------------------------
+    async def create_application(
+        self, server_id: int, guild_id: int, user_id: int, details: list[dict], api_result: Optional[dict] = None
+    ) -> int:
+        return await self._run(
+            "INSERT INTO applications (server_id, guild_id, user_id, details, api_result, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (server_id, guild_id, user_id, json.dumps(details), json.dumps(api_result) if api_result else None, now()),
+        )
+
+    async def get_application(self, app_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM applications WHERE id = ?", (app_id,))
+
+    async def get_pending_application(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one(
+            "SELECT * FROM applications WHERE guild_id = ? AND user_id = ? AND status = 'pending'",
+            (guild_id, user_id),
+        )
+
+    async def pending_applications_of_user(self, server_id: int, user_id: int) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT a.*, gu.name AS guild_name FROM applications a JOIN guilds gu ON gu.id = a.guild_id "
+            "WHERE a.server_id = ? AND a.user_id = ? AND a.status = 'pending'",
+            (server_id, user_id),
+        )
+
+    async def set_application_message(self, app_id: int, channel_id: int, message_id: int) -> None:
+        await self._run(
+            "UPDATE applications SET channel_id = ?, message_id = ? WHERE id = ?", (channel_id, message_id, app_id)
+        )
+
+    async def delete_application(self, app_id: int) -> None:
+        await self._run("DELETE FROM applications WHERE id = ?", (app_id,))
+
+    async def decide_application(
+        self, app_id: int, status: str, decided_by: Optional[int], reason: Optional[str] = None
+    ) -> bool:
+        """Move a pending application to a final status. Returns False if someone else
+        already decided it, so two officers clicking at once can't both act."""
+        changed = await self._count(
+            "UPDATE applications SET status = ?, decided_by = ?, reason = ?, decided_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (status, decided_by, reason, now(), app_id),
+        )
+        return changed == 1
+
+    async def applications_needing_reminder(self, created_before: str) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT * FROM applications WHERE status = 'pending' AND reminder_sent_at IS NULL "
+            "AND created_at <= ? ORDER BY created_at",
+            (created_before,),
+        )
+
+    async def mark_reminder_sent(self, app_id: int) -> None:
+        await self._run("UPDATE applications SET reminder_sent_at = ? WHERE id = ?", (now(), app_id))
 
     # ---- audit ------------------------------------------------------------
     async def add_audit(

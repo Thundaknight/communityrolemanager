@@ -19,6 +19,9 @@ EXTENSIONS = (
     "bot.cogs.guilds",
     "bot.cogs.officers",
     "bot.cogs.settings",
+    "bot.cogs.applications",
+    "bot.cogs.players",
+    "bot.cogs.rostercheck",
 )
 
 

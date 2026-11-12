@@ -1,0 +1,203 @@
+"""Phase 3 tests: manual roster commands and cleanup when a member leaves the server."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from bot.cogs.applications import ApproveButton
+from bot.cogs.players import PAGE_SIZE, Players, RosterView
+from bot.common import BotError
+from bot.db import OFFICER, OFFICER_PLUS
+
+from .test_phase1 import SERVER, Env, FakeMember, run, said
+from .test_phase2 import APPS, OFFICERS, apply, officer_of, setup_guild
+
+
+def followup(i):
+    return i.followup.send.call_args.args[0]
+
+
+def test_addplayer_roster_edit_remove():
+    async def go():
+        env = await Env().start()
+        row = await setup_guild(env)
+        players = Players(env.bot)
+        officer = await officer_of(env, row)
+        kirk, spock = FakeMember(env.guild, 300), FakeMember(env.guild, 301)
+
+        # Outsiders can't use any of the officer commands.
+        nosy = FakeMember(env.guild, 399)
+        for call in (
+            players.addplayer.callback(players, env.interaction(nosy), "X", "SNOW", kirk, None),
+            players.removeplayer.callback(players, env.interaction(nosy), "SNOW", kirk),
+            players.editplayer.callback(players, env.interaction(nosy), "SNOW", kirk, "Y", None),
+            players.roster.callback(players, env.interaction(nosy), "SNOW"),
+            players.whois.callback(players, env.interaction(nosy), kirk),
+        ):
+            with pytest.raises(BotError):
+                await call
+
+        # Officer adds two existing players: role and roster entry, no welcome message.
+        i = env.interaction(officer)
+        await players.addplayer.callback(players, i, "  Captain  Kirk ", "SNOW", kirk, None)
+        assert "Added <@300>" in followup(i) and kirk.role_ids() == [10]
+        await players.addplayer.callback(players, env.interaction(officer), "spock", "SNOW", spock, None)
+        m = await env.db.get_member(row["id"], kirk.id)
+        assert (m["ingame_name"], m["source"], m["added_by"]) == ("Captain Kirk", "manual", officer.id)
+        assert env.guild.channels[41].sent == []
+
+        with pytest.raises(BotError, match="already in"):
+            await players.addplayer.callback(players, env.interaction(officer), "Kirk2", "SNOW", kirk, None)
+        with pytest.raises(BotError, match="only needs a player name"):
+            await players.addplayer.callback(players, env.interaction(officer), "X", "SNOW", FakeMember(env.guild, 302), "123")
+
+        # Roster shows in-game name and Discord name, sorted by in-game name.
+        i = env.interaction(officer)
+        await players.roster.callback(players, i, "SNOW")
+        lines = i.response.send_message.call_args.kwargs["embed"].description.split("\n")
+        assert lines[0].startswith("**Captain Kirk** · <@300> (Nick300)")
+        assert lines[1].startswith("**spock** · <@301> (Nick301)")
+
+        # Edit, then remove.
+        i = env.interaction(officer)
+        await players.editplayer.callback(players, i, "SNOW", spock, "Spock", None)
+        assert "**spock** → **Spock**" in said(i)
+        await players.removeplayer.callback(players, env.interaction(officer), "SNOW", spock)
+        assert spock.role_ids() == [] and await env.db.get_member(row["id"], spock.id) is None
+        with pytest.raises(BotError, match="not registered"):
+            await players.removeplayer.callback(players, env.interaction(officer), "SNOW", spock)
+        with pytest.raises(BotError, match="not registered"):
+            await players.editplayer.callback(players, env.interaction(officer), "SNOW", spock, "S", None)
+
+    run(go())
+
+
+def test_addplayer_moves_between_guilds_and_closes_pending_application():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env)
+        ice = await setup_guild(env, "ICE", roles=(11, 21, 31), channels=(50, 51, 52))
+        players = Players(env.bot)
+        kirk = FakeMember(env.guild, 300)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Kirk", "SNOW", kirk, None)
+
+        # Kirk applies to ICE, then an officer adds him by hand instead of pressing Approve.
+        _, app = await apply(env, ice, kirk, "Kirk")
+        await players.addplayer.callback(players, env.interaction(env.admin), "Kirk", "ICE", kirk, None)
+        assert kirk.role_ids() == [11]
+        assert await env.db.get_member(snow["id"], kirk.id) is None
+        assert "removed from **SNOW**" in env.guild.channel(OFFICERS).sent[-1][0]
+        assert (await env.db.get_application(app["id"]))["status"] == "approved"
+        assert env.guild.channel(50).messages[app["message_id"]].edit.call_args.kwargs["view"] is None
+
+    run(go())
+
+
+def test_swgoh_extra_field():
+    async def go():
+        env = await Env().start()
+        row = await setup_guild(env, "Rogue", game="SWGOH")
+        players = Players(env.bot)
+        wedge = FakeMember(env.guild, 300)
+        with pytest.raises(BotError, match="9 digits"):
+            await players.addplayer.callback(players, env.interaction(env.admin), "Wedge", "Rogue", wedge, "12")
+        await players.addplayer.callback(players, env.interaction(env.admin), "Wedge", "Rogue", wedge, "123-456-789")
+        # Renaming keeps the ally code that wasn't re-entered.
+        await players.editplayer.callback(players, env.interaction(env.admin), "Rogue", wedge, "Wedge Antilles", None)
+        m = await env.db.get_member(row["id"], wedge.id)
+        assert m["ingame_name"] == "Wedge Antilles" and json.loads(m["extra"]) == {"ally_code": "123456789"}
+        i = env.interaction(env.admin)
+        await players.roster.callback(players, i, "Rogue")
+        assert "ally code 123456789" in i.response.send_message.call_args.kwargs["embed"].description
+
+    run(go())
+
+
+def test_roster_paging():
+    async def go():
+        view = RosterView("SNOW roster", [f"line {n}" for n in range(PAGE_SIZE * 2 + 5)])
+        assert view.pages == 3 and view.previous.disabled and not view.next.disabled
+        i = SimpleNamespace(response=SimpleNamespace(edit_message=None))
+
+        async def edit(**kwargs):
+            i.last = kwargs
+
+        i.response.edit_message = edit
+        await view.next.callback(i)
+        await view.next.callback(i)
+        assert i.last["embed"].description.split("\n") == [f"line {n}" for n in range(40, 45)]
+        assert view.next.disabled and not view.previous.disabled
+        assert "45 player(s) · page 3 of 3" == i.last["embed"].footer.text
+        assert RosterView("x", []).embed().description == "No players registered yet."
+
+    run(go())
+
+
+def test_whois_scope_and_mynames():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env)
+        ice = await setup_guild(env, "Rebels", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        players = Players(env.bot)
+        snow_officer = await officer_of(env, snow)
+        kirk = FakeMember(env.guild, 300)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Kirk", "SNOW", kirk, None)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Luke", "Rebels", kirk, None)
+
+        i = env.interaction(env.admin)
+        await players.whois.callback(players, i, kirk)
+        assert "SNOW" in said(i) and "Rebels" in said(i)
+        i = env.interaction(snow_officer)  # a SNOW officer must not see the other guild's entry
+        await players.whois.callback(players, i, kirk)
+        assert "SNOW" in said(i) and "Rebels" not in said(i)
+
+        spock = FakeMember(env.guild, 301)
+        i = env.interaction(spock)
+        await players.mynames.callback(players, i)
+        assert "aren't registered" in said(i)
+        await apply(env, snow, spock, "Spock")
+        i = env.interaction(spock)
+        await players.mynames.callback(players, i)
+        assert "application waiting" in said(i)
+        i = env.interaction(kirk)
+        await players.mynames.callback(players, i)
+        assert "Kirk" in said(i) and "Luke" in said(i)
+
+    run(go())
+
+
+def test_leaving_the_server_cleans_up():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env)
+        other = await setup_guild(env, "Rebels", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        players = Players(env.bot)
+        kirk = FakeMember(env.guild, 300)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Kirk", "SNOW", kirk, None)
+        await env.db.set_officer(SERVER, snow["id"], kirk.id, OFFICER_PLUS, 1)
+        _, app = await apply(env, other, kirk, "Luke")
+
+        del env.guild.members[kirk.id]
+        await players.on_member_remove(kirk)
+
+        assert await env.db.memberships_of_user(SERVER, kirk.id) == []
+        assert await env.db.officer_posts_of_user(SERVER, kirk.id) == []
+        closed = await env.db.get_application(app["id"])
+        assert closed["status"] == "withdrawn" and "left the server" in closed["reason"]
+        assert "left the server" in env.guild.channel(OFFICERS).sent[-1][0]
+        actions = [r["action"] for r in await env.db.recent_audit(SERVER, 3)]
+        assert "Player removed (left the server)" in actions and "Officer removed (left the server)" in actions
+        # The stale Approve button no longer does anything.
+        i = env.interaction(env.admin)
+        await ApproveButton(app["id"]).callback(i)
+        assert "already withdrawn" in followup(i)
+
+        # Removing someone who already left still works for officers (plain User, no roles to touch).
+        spock = FakeMember(env.guild, 301)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Spock", "SNOW", spock, None)
+        gone = SimpleNamespace(id=301, mention="<@301>")
+        del env.guild.members[301]
+        await players.removeplayer.callback(players, env.interaction(env.admin), "SNOW", gone)
+        assert await env.db.get_member(snow["id"], 301) is None
+
+    run(go())
