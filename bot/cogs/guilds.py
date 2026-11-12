@@ -11,6 +11,8 @@ from discord.ext import commands
 from ..checkers import CheckError, LinkMismatch, get_checker, get_roster
 from ..common import (
     DEFAULT_WELCOME,
+    UNKNOWN_LEVEL,
+    WELCOME_PLACEHOLDERS,
     LEVEL_LABEL,
     BotError,
     audit,
@@ -55,15 +57,27 @@ class WelcomeModal(discord.ui.Modal):
         super().__init__(title=f"Welcome: {guild_row['name']}"[:45])
         self.bot = bot
         self.guild_row = guild_row
+        # Help text inside the form, since the box's own hint is hidden once it has text in it.
+        self.add_item(
+            discord.ui.TextDisplay(
+                "**Placeholders you can use**\n"
+                + "\n".join(f"`{name}` {meaning}" for name, meaning in WELCOME_PLACEHOLDERS)
+                + f"\n-# `{{level}}` shows \"{UNKNOWN_LEVEL}\" when the roster check can't find the player."
+            )
+        )
         self.text = discord.ui.TextInput(
-            label="Message (leave empty to reset to standard)",
             style=discord.TextStyle.paragraph,
             default=guild_row["welcome_message"] or DEFAULT_WELCOME,
-            placeholder="Placeholders: {member} {ingame_name} {guild}",
             required=False,
             max_length=1500,
         )
-        self.add_item(self.text)
+        self.add_item(
+            discord.ui.Label(
+                text="Message",
+                description="Leave empty to reset to the standard wording.",
+                component=self.text,
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         text = self.text.value.strip()
@@ -79,7 +93,12 @@ class WelcomeModal(discord.ui.Modal):
             text or "",
         )
         preview = render_welcome(
-            text, member=interaction.user.mention, ingame_name="ExamplePlayer", guild=self.guild_row["name"]
+            text,
+            member=interaction.user.mention,
+            ingame_name="ExamplePlayer",
+            guild=self.guild_row["name"],
+            game=self.guild_row["game_name"],
+            level=42,
         )
         head = "Welcome message saved." if text else "Welcome message reset to the standard wording."
         await interaction.response.send_message(

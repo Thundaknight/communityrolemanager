@@ -419,6 +419,22 @@ class LeaveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:leave
             raise BotError(f"You're not in **{name}** and have no pending application.")
 
 
+async def welcome_level(guild_row, app, ingame: str, extra: dict) -> Optional[int]:
+    """The player's level for the {level} welcome placeholder, or None if it isn't known.
+    Looked up only when the guild's message uses it; falls back to the level seen at application time."""
+    if "{level}" not in (guild_row["welcome_message"] or ""):
+        return None
+    stored = json.loads(app["api_result"]).get("level") if app["api_result"] else None
+    checker = get_checker(guild_row["checker"])
+    if checker is None or not guild_row["ingame_link"]:
+        return stored
+    try:
+        fresh = await asyncio.wait_for(check_player(checker, guild_row["ingame_link"], ingame, extra), timeout=15)
+    except asyncio.TimeoutError:
+        return stored
+    return fresh.get("level") if fresh.get("level") is not None else stored
+
+
 # ---- deciding -------------------------------------------------------------------
 async def load_for_decision(interaction: discord.Interaction, app_id: int):
     """Fetch the application and its guild, and check the clicker may decide it."""
@@ -505,6 +521,8 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
                         member=member.mention,
                         ingame_name=discord.utils.escape_markdown(ingame),
                         guild=guild_row["name"],
+                        game=guild_row["game_name"],
+                        level=await welcome_level(guild_row, app, ingame, extra),
                     ),
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
                 )

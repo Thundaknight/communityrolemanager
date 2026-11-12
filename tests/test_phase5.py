@@ -87,7 +87,7 @@ def test_matching_is_by_ally_code_not_name(comlink):
     async def go():
         checker = checkers.get_checker("swgoh")
         found = await check_player(checker, GUILD_ID, "whatever they typed", {"ally_code": "596966614"})
-        assert found == {"status": "found", "text": "Found in MΔW: in-game name Kidori, Officer, 4.32M GP."}
+        assert found == {"status": "found", "text": "Found in MΔW: in-game name Kidori, Officer, 4.32M GP.", "level": 85}
 
         # Two players are called Wedge; only the one whose ally code is in this guild matches.
         assert (await check_player(checker, GUILD_ID, "Wedge", {"ally_code": "111222333"}))["status"] == "found"

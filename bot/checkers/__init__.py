@@ -29,6 +29,7 @@ class RosterEntry:
     detail: str = ""
     server: Optional[int] = None
     key: Optional[str] = None       # the game's own player ID, when names aren't unique
+    level: Optional[int] = None     # the player's in-game level, when the game reports one
 
 
 @dataclass
@@ -129,7 +130,7 @@ async def check_player(checker: Checker, link: str, name: str, extra: dict) -> d
         text += f": {entry.detail}"
     if entry.server is not None and roster.server is not None and entry.server != roster.server:
         text += f". Listed under home server {entry.server}"
-    return {"status": "found", "text": text + "."}
+    return {"status": "found", "text": text + ".", "level": entry.level}
 
 
 from . import stfc, swgoh, wowforever  # noqa: E402,F401  (each registers itself)

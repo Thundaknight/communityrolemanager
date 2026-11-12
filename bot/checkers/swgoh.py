@@ -129,7 +129,12 @@ class SwgohChecker(Checker):
             name = str(m.get("playerName") or "")
             parts = [f"in-game name {name}", _RANKS.get(m.get("memberLevel")), _gp(m.get("galacticPower"))]
             entries.append(
-                RosterEntry(name=name, key=str(m.get("playerId") or "") or None, detail=", ".join(p for p in parts if p))
+                RosterEntry(
+                    name=name,
+                    key=str(m.get("playerId") or "") or None,
+                    detail=", ".join(p for p in parts if p),
+                    level=m["playerLevel"] if isinstance(m.get("playerLevel"), int) else None,
+                )
             )
         return Roster(label=str(profile.get("name") or "SWGOH guild"), server=None, entries=entries)
 

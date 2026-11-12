@@ -163,9 +163,37 @@ def with_warnings(text: str, warnings: list[str]) -> str:
 
 
 # ---- welcome message ----------------------------------------------------------
-def render_welcome(template: Optional[str], *, member: str, ingame_name: str, guild: str) -> str:
+# Shown in the welcome-message editor. Keep in step with render_welcome below.
+WELCOME_PLACEHOLDERS = (
+    ("{member}", "mentions the new player"),
+    ("{ingame_name}", "their in-game name"),
+    ("{guild}", "this guild's name"),
+    ("{game}", "the game's name"),
+    ("{level}", "their in-game level from the roster check (STFC, WoW: Forever, SWGOH)"),
+)
+UNKNOWN_LEVEL = "unknown"
+
+
+def render_welcome(
+    template: Optional[str],
+    *,
+    member: str,
+    ingame_name: str,
+    guild: str,
+    game: str = "",
+    level: Optional[int] = None,
+) -> str:
     text = template or DEFAULT_WELCOME
-    return text.replace("{member}", member).replace("{ingame_name}", ingame_name).replace("{guild}", guild)
+    values = {
+        "{member}": member,
+        "{ingame_name}": ingame_name,
+        "{guild}": guild,
+        "{game}": game,
+        "{level}": str(level) if level is not None else UNKNOWN_LEVEL,
+    }
+    for placeholder, value in values.items():
+        text = text.replace(placeholder, value)
+    return text
 
 
 # ---- audit ------------------------------------------------------------------

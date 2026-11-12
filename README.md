@@ -212,7 +212,17 @@ surname. Leave it empty for STFC.
 When someone leaves the server, their roster entries and officer posts are cleared, their pending
 applications are closed, and each affected guild's officer channel is told.
 
-Welcome message placeholders: `{member}`, `{ingame_name}`, `{guild}`.
+Welcome message placeholders (also listed inside the `/guild welcome` editor):
+
+| Placeholder | Becomes |
+| --- | --- |
+| `{member}` | A mention of the new player |
+| `{ingame_name}` | Their in-game name |
+| `{guild}` | The guild's name |
+| `{game}` | The game's name |
+| `{level}` | Their in-game level, read from the roster check when they are approved. Works for STFC, WoW: Forever and SWGOH guilds that are linked; shows "unknown" if the player isn't found |
+
+Channel mentions such as `<#123456789>` can be pasted into the message as they are.
 
 ## Development
 

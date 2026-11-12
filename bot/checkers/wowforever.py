@@ -168,7 +168,12 @@ class WowForeverChecker(Checker):
                 f"level {ch['level']}" if ch.get("level") else None,
             ]
             entries.append(
-                RosterEntry(name=name, key=str(ch.get("slug") or "") or None, detail=", ".join(p for p in parts if p))
+                RosterEntry(
+                    name=name,
+                    key=str(ch.get("slug") or "") or None,
+                    detail=", ".join(p for p in parts if p),
+                    level=ch["level"] if isinstance(ch.get("level"), int) else None,
+                )
             )
         if members and not entries:
             first = members[0].get("character", members[0]) if isinstance(members[0], dict) else {}

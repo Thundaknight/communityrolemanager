@@ -155,6 +155,7 @@ class StfcChecker(Checker):
                     part for part in (p.get("rankdesc"), f"level {p['level']}" if p.get("level") else None) if part
                 ),
                 server=p.get("server"),
+                level=p["level"] if isinstance(p.get("level"), int) else None,
             )
             for p in players
             if p.get("owner")

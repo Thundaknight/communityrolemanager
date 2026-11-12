@@ -97,6 +97,7 @@ def test_parse_page_and_name_matching(stfc):
         assert found == {
             "status": "found",
             "text": "Found in [SNOW] The Arctic Academy (server 717): Admiral, level 65.",
+            "level": 65,
         }
         assert stfc.calls == [f"https://stfc.pro/alliances/{ALLIANCE_ID}"]
         assert (await check_player(checker, LINK, "starlordTHUNDER", {}))["status"] == "found"

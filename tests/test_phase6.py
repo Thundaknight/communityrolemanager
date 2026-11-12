@@ -70,6 +70,7 @@ def test_matching_uses_first_name_and_surname(bnet):
         assert found == {
             "status": "found",
             "text": "Found in Frost Wardens (Normal) [EU]: Guild Master, level 60.",
+            "level": 60,
         }
         # Case doesn't matter, and the two parts may arrive separately.
         assert (await check_player(checker, LINK, "jaina proudmoore", {}))["status"] == "found"
