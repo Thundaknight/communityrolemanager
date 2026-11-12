@@ -160,7 +160,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
                 initiate_role.id if initiate_role else None,
             )
         except sqlite3.IntegrityError:
-            raise BotError(f"A guild called **{name}** already exists.")
+            raise BotError(f"**{game_row['name']}** already has a guild called **{name}**.")
         await audit(
             self.bot,
             interaction.guild,
@@ -312,6 +312,12 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         await require_admin(self.bot, interaction)
         row = await require_guild(self.bot, interaction, guild)
         if not ingame_id or not ingame_id.strip():
+            if server is not None or region is not None:
+                # A server or region with no ID is almost certainly a missed option, not an unlink.
+                raise BotError(
+                    "`ingame_id` is missing, so nothing was changed. Fill it in with the in-game guild "
+                    "(for WoW: Forever, the guild's exact in-game name). To unlink, leave every option empty."
+                )
             await self.bot.db.update_guild(row["id"], ingame_link=None)
             await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], "unlinked")
             await interaction.response.send_message(

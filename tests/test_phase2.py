@@ -32,9 +32,9 @@ async def setup_guild(env, name="SNOW", roles=(10, 20, 30), channels=(APPS, WELC
     )
     if channels:
         await guilds.channels.callback(
-            guilds, env.interaction(env.admin), name, *(g.channel(c) for c in channels)
+            guilds, env.interaction(env.admin), f"{name} ({game})", *(g.channel(c) for c in channels)
         )
-    return await env.db.get_guild(SERVER, name)
+    return await env.db.get_guild(SERVER, name, game=game)
 
 
 async def apply(env, row, user, *values):

@@ -62,11 +62,28 @@ async def require_game(bot: "RoleBot", interaction: discord.Interaction, name: s
     return row
 
 
+def guild_display(row) -> str:
+    """How a guild is shown in pick lists: the game is included because two games may each
+    have a guild with the same name."""
+    return f"{row['name']} ({row['game_name']})"
+
+
 async def require_guild(bot: "RoleBot", interaction: discord.Interaction, name: str):
-    row = await bot.db.get_guild(interaction.guild_id, name)
-    if row is None:
+    """Find the guild a command refers to. Accepts a pick-list entry ("SNOW (STFC)") or a bare
+    name; a bare name that exists in more than one game is refused rather than guessed."""
+    wanted = name.strip().casefold()
+    rows = await bot.db.list_guilds(interaction.guild_id)
+    matches = [r for r in rows if guild_display(r).casefold() == wanted]
+    if not matches:
+        matches = [r for r in rows if r["name"].casefold() == wanted]
+    if not matches:
         raise BotError(f"No guild called **{name}**.")
-    return row
+    if len(matches) > 1:
+        options = ", ".join(f"`{guild_display(r)}`" for r in matches)
+        raise BotError(
+            f"There are {len(matches)} guilds called **{matches[0]['name']}**. Pick one from the list: {options}."
+        )
+    return await bot.db.get_guild_by_id(matches[0]["id"])
 
 
 async def game_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -78,11 +95,13 @@ async def game_autocomplete(interaction: discord.Interaction, current: str) -> l
 async def guild_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
     rows = await interaction.client.db.list_guilds(interaction.guild_id)
     cur = current.lower()
-    return [
-        app_commands.Choice(name=f"{r['name']} ({r['game_name']})"[:100], value=r["name"])
-        for r in rows
-        if cur in r["name"].lower()
-    ][:25]
+    choices = []
+    for r in rows:
+        display = guild_display(r)
+        if cur in display.lower():
+            # Discord caps a choice at 100 characters; fall back to the bare name if needed.
+            choices.append(app_commands.Choice(name=display[:100], value=display if len(display) <= 100 else r["name"]))
+    return choices[:25]
 
 
 # ---- role changes -----------------------------------------------------------

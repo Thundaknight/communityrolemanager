@@ -125,6 +125,13 @@ def test_guild_link_needs_region_and_checks_the_guild(bnet):
         await setup_guild(env, "Wardens", game="WoW Forever")
         guilds = Guilds(env.bot)
 
+        # Region given but the name forgotten: refuse rather than silently unlink.
+        await env.db.update_guild((await env.db.get_guild(SERVER, "Wardens"))["id"], ingame_link="eu:old")
+        with pytest.raises(BotError, match="`ingame_id` is missing"):
+            await guilds.link.callback(guilds, env.interaction(env.admin), "Wardens", None, None, "eu")
+        assert (await env.db.get_guild(SERVER, "Wardens"))["ingame_link"] == "eu:old"
+        await env.db.update_guild((await env.db.get_guild(SERVER, "Wardens"))["id"], ingame_link=None)
+
         with pytest.raises(BotError, match="needs the region"):
             await guilds.link.callback(guilds, env.interaction(env.admin), "Wardens", "Frost Wardens", None, None)
         i = env.interaction(env.admin)

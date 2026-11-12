@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever")
 
@@ -127,7 +127,47 @@ CREATE TABLE audit_log (
 # v2: the "initiate" role Discord onboarding hands out, removed once a player is approved.
 _SCHEMA_V2 = "ALTER TABLE guilds ADD COLUMN initiate_role_id INTEGER;"
 
-MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2}
+# v3: guild names are unique within a game, not across the whole server.
+# SQLite can't alter a constraint, so the table is rebuilt. Foreign keys are switched off for
+# the swap, otherwise dropping the old table would cascade and delete officers and players.
+_SCHEMA_V3 = """
+PRAGMA foreign_keys = OFF;
+BEGIN;
+CREATE TABLE guilds_new (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id               INTEGER NOT NULL,
+    game_id                 INTEGER NOT NULL REFERENCES games(id) ON DELETE RESTRICT,
+    name                    TEXT    NOT NULL COLLATE NOCASE,
+    member_role_id          INTEGER NOT NULL,
+    officer_role_id         INTEGER NOT NULL,
+    officer_plus_role_id    INTEGER,
+    applications_channel_id INTEGER,
+    welcome_channel_id      INTEGER,
+    officer_channel_id      INTEGER,
+    ingame_link             TEXT,
+    welcome_message         TEXT,
+    panel_channel_id        INTEGER,
+    panel_message_id        INTEGER,
+    created_at              TEXT    NOT NULL,
+    initiate_role_id        INTEGER,
+    UNIQUE (game_id, name)
+);
+INSERT INTO guilds_new (
+    id, server_id, game_id, name, member_role_id, officer_role_id, officer_plus_role_id,
+    applications_channel_id, welcome_channel_id, officer_channel_id, ingame_link, welcome_message,
+    panel_channel_id, panel_message_id, created_at, initiate_role_id
+) SELECT
+    id, server_id, game_id, name, member_role_id, officer_role_id, officer_plus_role_id,
+    applications_channel_id, welcome_channel_id, officer_channel_id, ingame_link, welcome_message,
+    panel_channel_id, panel_message_id, created_at, initiate_role_id
+FROM guilds;
+DROP TABLE guilds;
+ALTER TABLE guilds_new RENAME TO guilds;
+COMMIT;
+PRAGMA foreign_keys = ON;
+"""
+
+MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -281,12 +321,18 @@ class Database:
             ),
         )
 
-    async def get_guild(self, server_id: int, name: str) -> Optional[aiosqlite.Row]:
-        return await self._one(
+    async def get_guild(self, server_id: int, name: str, game: Optional[str] = None) -> Optional[aiosqlite.Row]:
+        """Look a guild up by name. Names are unique within a game, so pass `game` when the
+        same name may exist in several; without it the oldest match is returned."""
+        sql = (
             "SELECT gu.*, ga.name AS game_name, ga.checker AS checker FROM guilds gu "
-            "JOIN games ga ON ga.id = gu.game_id WHERE gu.server_id = ? AND gu.name = ?",
-            (server_id, name.strip()),
+            "JOIN games ga ON ga.id = gu.game_id WHERE gu.server_id = ? AND gu.name = ?"
         )
+        params: list[Any] = [server_id, name.strip()]
+        if game is not None:
+            sql += " AND ga.name = ?"
+            params.append(game.strip())
+        return await self._one(sql + " ORDER BY gu.id", params)
 
     async def get_guild_by_id(self, guild_id: int) -> Optional[aiosqlite.Row]:
         return await self._one(

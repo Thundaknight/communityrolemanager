@@ -47,6 +47,13 @@ The bot only makes outbound connections; no ports need opening.
 /guild panel guild:SNOW channel:#join-snow
 ```
 
+## Guild names
+
+A guild's name must be unique within its game, so two games can each have a guild called
+"The Arctic Academy". In commands, the guild pick list shows the game next to the name, for
+example `The Arctic Academy (WoW Forever)`. Typing a bare name works when only one guild has it;
+if two do, the bot asks you to pick from the list rather than guessing.
+
 ## Initiate role
 
 If Discord's onboarding gives newcomers an "initiate" role so they can see a guild's application
