@@ -177,7 +177,7 @@ class RosterCheck(commands.Cog):
     async def run_server(self, guild: discord.Guild) -> int:
         posted = 0
         for row in await self.bot.db.list_guilds(guild.id):
-            if row["officer_channel_id"] is None:
+            if not row["daily_check_enabled"] or row["officer_channel_id"] is None:
                 continue
             channel = guild.get_channel(row["officer_channel_id"])
             if channel is None:

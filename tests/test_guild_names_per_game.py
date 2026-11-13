@@ -42,7 +42,7 @@ def test_upgrade_keeps_everything(tmp_path):
             "id": 7, "server_id": SERVER, "game_id": 1, "name": "SNOW", "member_role_id": 10, "officer_role_id": 20,
             "officer_plus_role_id": 30, "applications_channel_id": 40, "welcome_channel_id": 41,
             "officer_channel_id": 42, "ingame_link": "717:2549187814", "welcome_message": "hi {member}",
-            "panel_channel_id": 70, "panel_message_id": 7001, "created_at": "x", "initiate_role_id": 90,
+            "panel_channel_id": 70, "panel_message_id": 7001, "created_at": "x", "initiate_role_id": 90, "daily_check_enabled": 1,
             "game_name": 0, "checker": 0,
         }
         assert (await db.get_officer(7, 200))["level"] == "officer_plus"

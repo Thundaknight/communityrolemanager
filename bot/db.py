@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -168,7 +168,10 @@ COMMIT;
 PRAGMA foreign_keys = ON;
 """
 
-MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3}
+# v4: the daily roster check can be switched off per guild. Existing guilds keep it on.
+_SCHEMA_V4 = "ALTER TABLE guilds ADD COLUMN daily_check_enabled INTEGER NOT NULL DEFAULT 1;"
+
+MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -176,6 +179,7 @@ GUILD_EDITABLE = {
     "officer_role_id",
     "officer_plus_role_id",
     "initiate_role_id",
+    "daily_check_enabled",
     "applications_channel_id",
     "welcome_channel_id",
     "officer_channel_id",

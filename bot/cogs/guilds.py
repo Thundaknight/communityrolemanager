@@ -413,6 +413,32 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         await require_officer_plus(self.bot, interaction, row)
         await interaction.response.send_modal(WelcomeModal(self.bot, row))
 
+    @app_commands.command(name="dailycheck", description="Turn a guild's daily roster check on or off")
+    @app_commands.describe(enabled="True posts the daily report to the officer channel; False stops it")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def dailycheck(self, interaction: discord.Interaction, guild: str, enabled: bool):
+        row = await require_guild(self.bot, interaction, guild)
+        await require_officer_plus(self.bot, interaction, row)
+        if bool(row["daily_check_enabled"]) == enabled:
+            raise BotError(f"The daily roster check for **{row['name']}** is already {'on' if enabled else 'off'}.")
+        await self.bot.db.update_guild(row["id"], daily_check_enabled=1 if enabled else 0)
+        await audit(
+            self.bot, interaction.guild, interaction.user,
+            "Daily roster check turned on" if enabled else "Daily roster check turned off", row["name"],
+        )
+        if enabled:
+            text = f"The daily roster check for **{row['name']}** is on."
+            if row["officer_channel_id"] is None:
+                text += " It has no officer channel yet, so nothing will be posted until one is set with `/guild channels`."
+            else:
+                text += f" Mismatches will be posted in <#{row['officer_channel_id']}>."
+        else:
+            text = (
+                f"The daily roster check for **{row['name']}** is off. "
+                "`/rostercheck` still works whenever you want to run it by hand."
+            )
+        await interaction.response.send_message(text, ephemeral=True)
+
     @app_commands.command(name="info", description="Show a guild's settings and officers")
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def info(self, interaction: discord.Interaction, guild: str):
@@ -435,6 +461,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         embed.add_field(name="Applications", value=_channel(row["applications_channel_id"]))
         embed.add_field(name="Welcome", value=_channel(row["welcome_channel_id"]))
         embed.add_field(name="Officer channel", value=_channel(row["officer_channel_id"]))
+        embed.add_field(name="Daily roster check", value="on" if row["daily_check_enabled"] else "off")
         officer_lines = [f"<@{o['user_id']}>: {LEVEL_LABEL[o['level']]}" for o in officers]
         embed.add_field(name="Officers", value="\n".join(officer_lines)[:1024] or "none assigned", inline=False)
         embed.add_field(

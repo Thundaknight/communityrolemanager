@@ -217,6 +217,7 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/guild panel` | Admin | Post the Join/Leave panel; replaces the guild's previous panel |
 | `/guild list`, `/guild remove` | Admin | List guilds; delete one after confirmation |
 | `/guild welcome`, `/guild info` | Officer+, Admin | Edit the welcome message; view settings |
+| `/guild dailycheck guild enabled` | Officer+, Admin | Turn that guild's daily roster check on or off. `/rostercheck` still works when it is off |
 | `/officer add`, `/officer remove` | Officer+, Admin | Assign or unassign ordinary officers |
 | `/officer level` | Admin | Raise to Officer+ or lower back to officer |
 | `/officer list` | Officer, Officer+, Admin | Show a guild's officers |

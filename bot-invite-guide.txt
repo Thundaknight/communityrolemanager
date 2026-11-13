@@ -1,0 +1,100 @@
+ARCTIC ACADEMY ROLE MANAGER
+How to add the bot to your Discord server
+==========================================
+
+WHAT YOU NEED
+-------------
+- A Discord account with the "Manage Server" permission on the server
+  you want to add the bot to (server owners and admins have this).
+- About five minutes.
+
+
+STEP 1: OPEN THE INVITE LINK
+----------------------------
+Click this link, or paste it into your web browser:
+
+https://discord.com/oauth2/authorize?client_id=1570218342713659544&permissions=268520448&integration_type=0&scope=bot+applications.commands
+
+If you are asked to log in, log in with the Discord account that
+manages your server.
+
+
+STEP 2: CHOOSE YOUR SERVER
+--------------------------
+1. Under "Add to server", pick your server from the drop-down list.
+   (If your server is not in the list, your account does not have
+   the "Manage Server" permission there.)
+2. Click "Continue".
+
+
+STEP 3: APPROVE THE PERMISSIONS
+-------------------------------
+Discord shows the permissions the bot is asking for. Leave them all
+ticked, then click "Authorize". The bot needs:
+
+- Manage Roles          to give and remove guild and officer roles
+- View Channels         to see the channels it works in
+- Send Messages         to post join panels, applications and reports
+- Embed Links           to format those posts properly
+- Read Message History  to update its own earlier posts
+
+It also adds slash commands (the commands that start with "/").
+
+Complete the "I am human" check if Discord shows one. You should
+then see an "Authorized" message, and the bot will appear in your
+server's member list.
+
+
+STEP 4: MOVE THE BOT'S ROLE UP (IMPORTANT)
+------------------------------------------
+Discord only lets a bot hand out roles that sit BELOW its own role.
+If you skip this step, the bot will not be able to assign roles.
+
+1. Open Server Settings > Roles.
+2. Find the bot's role (it has the same name as the bot).
+3. Drag it above every role you want the bot to manage, such as your
+   guild member roles and officer roles.
+4. Click "Save Changes".
+
+
+STEP 5: CHECK THE BOT CAN SEE ITS CHANNELS
+------------------------------------------
+If any channel the bot will use is private (for example an officer
+channel or an applications channel), add the bot's role to that
+channel:
+
+1. Right-click the channel > Edit Channel > Permissions.
+2. Add the bot's role.
+3. Allow View Channel, Send Messages, Embed Links and Read Message
+   History.
+
+
+STEP 6: CHECK IT WORKS
+----------------------
+Type / in any channel. The bot's commands should appear in the list,
+for example /config, /game and /guild.
+
+If the commands do not show up, wait a few minutes and restart
+Discord (Ctrl+R on a computer, or close and reopen the mobile app).
+
+From here, the server admin can start setting the bot up with
+/config, /game and /guild.
+
+
+TROUBLESHOOTING
+---------------
+My server is not in the drop-down list.
+  Your account needs the "Manage Server" permission on that server.
+  Ask the server owner to invite the bot, or to give you that
+  permission.
+
+The bot is in the server but does not give out roles.
+  Its role is below the roles it is trying to assign. Repeat step 4.
+
+The bot does not post in a channel.
+  It cannot see or write in that channel. Repeat step 5.
+
+The slash commands do not appear.
+  Wait a few minutes, then restart Discord. If they are still
+  missing, remove the bot from the server and invite it again with
+  the link above.

@@ -240,7 +240,7 @@ def test_commands_register():
         expected = {
             "game add", "game edit", "game remove", "game list",
             "guild add", "guild roles", "guild channels", "guild link", "guild welcome", "guild panel",
-            "guild info", "guild list", "guild remove",
+            "guild info", "guild dailycheck", "guild list", "guild remove",
             "officer add", "officer remove", "officer level", "officer list",
             "config auditlog", "config adminrole", "config show",
         }
