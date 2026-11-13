@@ -12,8 +12,10 @@ from ..common import (
     BotError,
     audit,
     change_roles,
+    describe_officers,
     guild_autocomplete,
     is_admin,
+    officer_level,
     require_admin,
     require_guild,
     require_officer_plus,
@@ -54,10 +56,14 @@ class Officers(commands.GroupCog, group_name="officer", group_description="Manag
         row = await require_guild(self.bot, interaction, guild)
         caller_is_admin = await require_officer_plus(self.bot, interaction, row)
         existing = await self.bot.db.get_officer(row["id"], member.id)
-        if existing is None:
+        # Their standing may come from the bot's list, from holding the officer role, or both.
+        level = await officer_level(self.bot, member, row) if isinstance(member, discord.Member) else None
+        level = level or (existing["level"] if existing else None)
+        if level is None:
             raise BotError(f"{member.mention} is not an officer of **{row['name']}**.")
-        if existing["level"] == OFFICER_PLUS and not caller_is_admin:
+        if level == OFFICER_PLUS and not caller_is_admin:
             raise BotError("Only admins can remove an Officer+.")
+        existing = existing or {"level": level}
         await self.bot.db.remove_officer(row["id"], member.id)
         warnings = []
         # `member` is a plain User when they have already left the server.
@@ -73,7 +79,7 @@ class Officers(commands.GroupCog, group_name="officer", group_description="Manag
             interaction.user,
             "Officer removed",
             member.mention,
-            f"{row['name']} (was {LEVEL_LABEL[existing['level']]})",
+            f"{row['name']} (was {LEVEL_LABEL[level]})",
         )
         await interaction.response.send_message(
             with_warnings(f"{member.mention} is no longer an officer of **{row['name']}**.", warnings),
@@ -130,10 +136,9 @@ class Officers(commands.GroupCog, group_name="officer", group_description="Manag
         row = await require_guild(self.bot, interaction, guild)
         # Any officer of the guild, or an admin, may see who the officers are.
         if not await is_admin(self.bot, interaction.user):
-            if await self.bot.db.get_officer(row["id"], interaction.user.id) is None:
+            if await officer_level(self.bot, interaction.user, row) is None:
                 raise BotError(f"Only admins and officers of **{row['name']}** can see this.")
-        officers = await self.bot.db.list_officers(row["id"])
-        lines = [f"<@{o['user_id']}>: {LEVEL_LABEL[o['level']]}" for o in officers]
+        lines = await describe_officers(self.bot, interaction.guild, row)
         embed = discord.Embed(
             title=f"Officers of {row['name']}",
             description="\n".join(lines)[:4000] or "None assigned.",

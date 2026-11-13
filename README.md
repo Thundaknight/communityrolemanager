@@ -242,6 +242,13 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 Admin means anyone with Discord's Manage Server permission, plus the role set by
 `/config adminrole`. Only Manage Server holders can change that role.
 
+**Who counts as an officer:** anyone who holds the guild's officer role in Discord, or who was
+added with `/officer add`. Likewise, holding the guild's Officer+ role (or being set with
+`/officer level`) makes someone Officer+. Giving or removing the role in Discord takes effect
+straight away, so existing officers don't need to be re-added. Because the role is what grants
+the power, be careful who can assign it: in Discord that is anyone with Manage Roles whose own
+top role is above it. The officer roles must be different from the guild's member role.
+
 An Officer+ always holds the ordinary officer role too. Only admins can add, remove or change
 an Officer+.
 

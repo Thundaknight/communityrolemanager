@@ -17,6 +17,7 @@ from ..common import (
     BotError,
     audit,
     change_roles,
+    describe_officers,
     game_autocomplete,
     guild_autocomplete,
     hierarchy_warnings,
@@ -168,6 +169,12 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         game_row = await require_game(self.bot, interaction, game)
         if initiate_role is not None and initiate_role.id in (member_role.id, officer_role.id):
             raise BotError("The initiate role must be different from the member and officer roles.")
+        # Holding an officer role makes someone an officer, so it can't be a role members hold.
+        if officer_role.id == member_role.id or (officer_plus_role is not None and officer_plus_role.id == member_role.id):
+            raise BotError(
+                "The officer and Officer+ roles must be different from the member role, "
+                "because anyone holding an officer role can approve applications."
+            )
         try:
             await self.bot.db.add_guild(
                 interaction.guild_id,
@@ -239,6 +246,12 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         final = {k: changes.get(k, row[k]) for k in ("member_role_id", "officer_role_id", "initiate_role_id")}
         if final["initiate_role_id"] in (final["member_role_id"], final["officer_role_id"]):
             raise BotError("The initiate role must be different from the member and officer roles.")
+        plus_final = changes.get("officer_plus_role_id", row["officer_plus_role_id"])
+        if final["member_role_id"] in (final["officer_role_id"], plus_final):
+            raise BotError(
+                "The officer and Officer+ roles must be different from the member role, "
+                "because anyone holding an officer role can approve applications."
+            )
         if not changes:
             raise BotError("Nothing to change. Pick at least one new role.")
 
@@ -462,8 +475,8 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         embed.add_field(name="Welcome", value=_channel(row["welcome_channel_id"]))
         embed.add_field(name="Officer channel", value=_channel(row["officer_channel_id"]))
         embed.add_field(name="Daily roster check", value="on" if row["daily_check_enabled"] else "off")
-        officer_lines = [f"<@{o['user_id']}>: {LEVEL_LABEL[o['level']]}" for o in officers]
-        embed.add_field(name="Officers", value="\n".join(officer_lines)[:1024] or "none assigned", inline=False)
+        officer_lines = await describe_officers(self.bot, interaction.guild, row)
+        embed.add_field(name="Officers", value="\n".join(officer_lines)[:1024] or "none yet", inline=False)
         embed.add_field(
             name="Welcome message",
             value=(row["welcome_message"] or f"{DEFAULT_WELCOME} *(standard)*")[:1024],

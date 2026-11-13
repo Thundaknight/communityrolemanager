@@ -18,6 +18,7 @@ from ..common import (
     guild_autocomplete,
     is_admin,
     is_officer_or_admin,
+    officer_level,
     require_guild,
     with_warnings,
 )
@@ -253,7 +254,11 @@ class Players(commands.Cog):
         bot = self.bot
         entries = await bot.db.memberships_of_user(interaction.guild_id, member.id)
         if not await is_admin(bot, interaction.user):
-            mine = {o["guild_id"] for o in await bot.db.officer_posts_of_user(interaction.guild_id, interaction.user.id)}
+            mine = {
+                g["id"]
+                for g in await bot.db.list_guilds(interaction.guild_id)
+                if await officer_level(bot, interaction.user, g) is not None
+            }
             if not mine:
                 raise BotError("Only officers and admins can use this. Try `/mynames` for your own registrations.")
             entries = [e for e in entries if e["guild_id"] in mine]  # officers see their own guilds only

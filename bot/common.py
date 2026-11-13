@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Iterable, Optional
 import discord
 from discord import app_commands
 
-from .db import OFFICER_PLUS
+from .db import OFFICER, OFFICER_PLUS
 
 if TYPE_CHECKING:
     from .main import RoleBot
@@ -37,21 +37,73 @@ async def require_admin(bot: "RoleBot", interaction: discord.Interaction) -> Non
         raise BotError("Only server admins can use this command.")
 
 
+def _role_grants_office(guild_row, role_id: Optional[int], server_id: int) -> bool:
+    """An officer role only counts if it can't be a role ordinary members hold. This guards a
+    guild that was set up with the same role for members and officers: without it, every
+    member of that guild could approve applications."""
+    if role_id is None:
+        return False
+    return role_id not in (guild_row["member_role_id"], guild_row["initiate_role_id"], server_id)
+
+
+async def officer_level(bot: "RoleBot", member, guild_row) -> Optional[str]:
+    """This member's standing in a guild: "officer_plus", "officer" or None.
+
+    Someone is an officer if they hold the guild's officer role in Discord OR are on the bot's
+    own list (added with /officer add). The same goes for Officer+ and the Officer+ role."""
+    listed = await bot.db.get_officer(guild_row["id"], member.id)
+    level = listed["level"] if listed else None
+    held = {r.id for r in getattr(member, "roles", [])}
+    server_id = member.guild.id if getattr(member, "guild", None) is not None else 0
+    plus_role, officer_role = guild_row["officer_plus_role_id"], guild_row["officer_role_id"]
+    if level == OFFICER_PLUS or (plus_role in held and _role_grants_office(guild_row, plus_role, server_id)):
+        return OFFICER_PLUS
+    if level == OFFICER or (officer_role in held and _role_grants_office(guild_row, officer_role, server_id)):
+        return OFFICER
+    return None
+
+
+async def describe_officers(bot: "RoleBot", guild: discord.Guild, guild_row) -> list[str]:
+    """One line per officer for /officer list and /guild info, covering both the bot's list
+    and everyone who holds an officer role."""
+    listed = {o["user_id"]: o["level"] for o in await bot.db.list_officers(guild_row["id"])}
+    candidates = dict.fromkeys(listed)
+    for role_id in (guild_row["officer_plus_role_id"], guild_row["officer_role_id"]):
+        if _role_grants_office(guild_row, role_id, guild.id):
+            role = guild.get_role(role_id)
+            for m in role.members if role is not None else []:
+                if not m.bot:
+                    candidates.setdefault(m.id)
+    rows = []
+    for user_id in candidates:
+        member = guild.get_member(user_id)
+        if member is None:
+            rows.append((listed[user_id], f"<@{user_id}>: {LEVEL_LABEL[listed[user_id]]} (not in server)"))
+            continue
+        level = await officer_level(bot, member, guild_row)
+        if level is None:
+            continue
+        note = "" if listed.get(user_id) == level else " (by role)"
+        rows.append((level, f"<@{user_id}>: {LEVEL_LABEL[level]}{note}"))
+    rows.sort(key=lambda r: r[0] != OFFICER_PLUS)  # Officer+ first, otherwise keep order
+    return [text for _, text in rows]
+
+
 async def require_officer_plus(bot: "RoleBot", interaction: discord.Interaction, guild_row) -> bool:
     """Allow admins and this guild's Officer+. Returns True when the caller is an admin."""
     if await is_admin(bot, interaction.user):
         return True
-    officer = await bot.db.get_officer(guild_row["id"], interaction.user.id)
-    if officer is None or officer["level"] != OFFICER_PLUS:
+    if await officer_level(bot, interaction.user, guild_row) != OFFICER_PLUS:
         raise BotError(f"Only admins and Officer+ of **{guild_row['name']}** can do this.")
     return False
 
 
 async def is_officer_or_admin(bot: "RoleBot", member: discord.Member, guild_id: int) -> bool:
-    """Admins, and officers of either level assigned to this guild."""
+    """Admins, and officers of either level of this guild (by role or by the bot's list)."""
     if await is_admin(bot, member):
         return True
-    return await bot.db.get_officer(guild_id, member.id) is not None
+    guild_row = await bot.db.get_guild_by_id(guild_id)
+    return guild_row is not None and await officer_level(bot, member, guild_row) is not None
 
 
 # ---- lookups ----------------------------------------------------------------
