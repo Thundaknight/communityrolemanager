@@ -338,7 +338,7 @@ def test_buttons_survive_restart():
     async def go():
         from bot.main import Config, RoleBot
 
-        bot = RoleBot(Config(token="x", guild_id=SERVER, db_path=":memory:"))
+        bot = RoleBot(Config(token="x", db_path=":memory:"))
         await bot.load_all()
         registered = {cls.__name__ for cls in bot._connection._view_store._dynamic_items.values()}
         assert registered == {"JoinButton", "LeaveButton", "ApproveButton", "DenyButton"}

@@ -164,10 +164,17 @@ class RosterCheck(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def run_all(self) -> int:
-        """Check every guild that has an officer channel. Returns how many reports were posted."""
-        guild = self.bot.get_guild(self.bot.config.guild_id)
-        if guild is None:
-            return 0
+        """Check every guild that has an officer channel, in every Discord server the bot is in.
+        Returns how many reports were posted."""
+        posted = 0
+        for guild in list(self.bot.guilds):
+            try:
+                posted += await self.run_server(guild)
+            except Exception:
+                log.exception("Daily roster check failed in server %s", guild.id)
+        return posted
+
+    async def run_server(self, guild: discord.Guild) -> int:
         posted = 0
         for row in await self.bot.db.list_guilds(guild.id):
             if row["officer_channel_id"] is None:
@@ -188,6 +195,7 @@ class RosterCheck(commands.Cog):
             await asyncio.sleep(2)  # be gentle with the game sites
         return posted
 
+    @app_commands.guild_only()
     @app_commands.command(name="rostercheck", description="Compare a guild's role, roster and in-game roster now")
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def rostercheck(self, interaction: discord.Interaction, guild: str):

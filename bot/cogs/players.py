@@ -107,6 +107,7 @@ class Players(commands.Cog):
         self.bot = bot
 
     # ---- /addplayer -------------------------------------------------------
+    @app_commands.guild_only()
     @app_commands.command(name="addplayer", description="Add an existing player to a guild without an application")
     @app_commands.describe(
         playername="Their in-game name", guild="The guild or alliance", member="Their Discord account", extra=EXTRA_HELP
@@ -158,6 +159,7 @@ class Players(commands.Cog):
         )
 
     # ---- /removeplayer ----------------------------------------------------
+    @app_commands.guild_only()
     @app_commands.command(name="removeplayer", description="Remove a player from a guild and take the role away")
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def removeplayer(self, interaction: discord.Interaction, guild: str, member: discord.User):
@@ -184,6 +186,7 @@ class Players(commands.Cog):
         )
 
     # ---- /editplayer ------------------------------------------------------
+    @app_commands.guild_only()
     @app_commands.command(name="editplayer", description="Correct a player's registered in-game name")
     @app_commands.describe(new_name="The corrected in-game name", extra=EXTRA_HELP)
     @app_commands.autocomplete(guild=guild_autocomplete)
@@ -219,6 +222,7 @@ class Players(commands.Cog):
         )
 
     # ---- /roster ----------------------------------------------------------
+    @app_commands.guild_only()
     @app_commands.command(name="roster", description="List a guild's players with in-game and Discord names")
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def roster(self, interaction: discord.Interaction, guild: str):
@@ -243,6 +247,7 @@ class Players(commands.Cog):
         )
 
     # ---- /whois -----------------------------------------------------------
+    @app_commands.guild_only()
     @app_commands.command(name="whois", description="Show a member's registered in-game names")
     async def whois(self, interaction: discord.Interaction, member: discord.User):
         bot = self.bot
@@ -263,6 +268,7 @@ class Players(commands.Cog):
         await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     # ---- /mynames ---------------------------------------------------------
+    @app_commands.guild_only()
     @app_commands.command(name="mynames", description="Show your own guild registrations and pending applications")
     async def mynames(self, interaction: discord.Interaction):
         bot = self.bot

@@ -29,18 +29,14 @@ EXTENSIONS = (
 @dataclass
 class Config:
     token: str
-    guild_id: int
     db_path: str = "/data/bot.db"
 
     @classmethod
     def from_env(cls) -> "Config":
         token = os.environ.get("DISCORD_TOKEN", "").strip()
-        guild_id = os.environ.get("GUILD_ID", "").strip()
         if not token:
             raise SystemExit("DISCORD_TOKEN is not set.")
-        if not guild_id.isdigit():
-            raise SystemExit("GUILD_ID must be the numeric ID of your Discord server.")
-        return cls(token=token, guild_id=int(guild_id), db_path=os.environ.get("DB_PATH", "/data/bot.db"))
+        return cls(token=token, db_path=os.environ.get("DB_PATH", "/data/bot.db"))
 
 
 class Tree(app_commands.CommandTree):
@@ -75,6 +71,7 @@ class RoleBot(commands.Bot):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
         )
         self.config = config
+        self._old_commands_checked = False
 
     async def load_all(self) -> None:
         for ext in EXTENSIONS:
@@ -87,16 +84,26 @@ class RoleBot(commands.Bot):
             self.comlink = comlink_proc.EmbeddedComlink()
             await self.comlink.start()
         await self.load_all()
-        # Sync to the one server only, so command changes appear immediately.
-        guild = discord.Object(id=self.config.guild_id)
-        self.tree.copy_global_to(guild=guild)
-        synced = await self.tree.sync(guild=guild)
-        log.info("Synced %d command groups to server %s", len(synced), self.config.guild_id)
+        # Global commands: they work in every server the bot is invited to.
+        synced = await self.tree.sync()
+        log.info("Synced %d commands for all servers", len(synced))
 
     async def on_ready(self) -> None:
-        log.info("Logged in as %s", self.user)
-        if self.get_guild(self.config.guild_id) is None:
-            log.warning("I am not in server %s. Invite me there or fix GUILD_ID.", self.config.guild_id)
+        log.info("Logged in as %s, in %d server(s)", self.user, len(self.guilds))
+        if not self._old_commands_checked:  # on_ready also fires after reconnects
+            self._old_commands_checked = True
+            await self.remove_old_server_commands()
+
+    async def remove_old_server_commands(self) -> None:
+        """Earlier versions registered the commands per server (GUILD_ID). Left in place next to
+        the global ones, every command would be listed twice in that server."""
+        for guild in self.guilds:
+            try:
+                if await self.tree.fetch_commands(guild=guild):
+                    await self.tree.sync(guild=guild)  # the tree holds no per-server commands
+                    log.info("Removed old per-server commands from %s", guild.name)
+            except discord.HTTPException as exc:
+                log.warning("Could not check old commands in %s: %s", guild.name, exc)
 
     async def close(self) -> None:
         if getattr(self, "comlink", None) is not None:

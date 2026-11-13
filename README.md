@@ -17,6 +17,8 @@ and run daily.
 4. Under **OAuth2 → URL Generator**, tick the scopes `bot` and `applications.commands`, and the
    permissions Manage Roles, View Channels, Send Messages, Embed Links, Read Message History.
    Open the generated URL and add the bot to Arctic Academy.
+   The bot works in any server it is invited to and keeps each server's games, guilds and
+   settings separate. To stop other people inviting it, switch off **Bot → Public Bot**.
 5. In **Server Settings → Roles**, drag the bot's role above every guild, officer and Officer+
    role it will hand out. Discord refuses role changes otherwise.
 
@@ -26,7 +28,7 @@ and run daily.
 cd /mnt/user/appdata
 # copy this folder here as arctic-role-bot-src, then:
 cd arctic-role-bot-src
-cp .env.example .env      # fill in DISCORD_TOKEN and GUILD_ID
+cp .env.example .env      # fill in DISCORD_TOKEN
 docker compose up -d --build
 docker logs -f arctic-role-bot
 ```
@@ -256,7 +258,7 @@ Channel mentions such as `<#123456789>` can be pasted into the message as they a
 ```bash
 pip install -r requirements.txt pytest
 python -m pytest -q          # no token or network needed
-DISCORD_TOKEN=... GUILD_ID=... DB_PATH=./bot.db python -m bot
+DISCORD_TOKEN=... DB_PATH=./bot.db python -m bot
 ```
 
 Layout: `bot/main.py` (startup), `bot/db.py` (all tables), `bot/common.py` (permissions, role

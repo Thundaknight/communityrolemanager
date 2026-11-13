@@ -228,13 +228,15 @@ def test_join_fields_per_game():
 # ---- command registration -----------------------------------------------------
 def test_commands_register():
     async def go():
-        bot = RoleBot(Config(token="x", guild_id=SERVER, db_path=":memory:"))
+        bot = RoleBot(Config(token="x", db_path=":memory:"))
         await bot.load_all()
         found = {
             f"{g.name} {c.name}" for g in bot.tree.get_commands() for c in getattr(g, "commands", [])
         }
         top_level = {c.name for c in bot.tree.get_commands() if not hasattr(c, "commands")}
         assert top_level == {"addplayer", "removeplayer", "editplayer", "roster", "whois", "mynames", "rostercheck"}
+        # Commands are global now, so each one must be barred from direct messages.
+        assert all(c.guild_only for c in bot.tree.get_commands())
         expected = {
             "game add", "game edit", "game remove", "game list",
             "guild add", "guild roles", "guild channels", "guild link", "guild welcome", "guild panel",

@@ -234,8 +234,7 @@ def test_roster_comparison_and_daily_report(stfc):
     async def go():
         env = await Env().start()
         row = await setup_guild(env)
-        env.bot.config = SimpleNamespace(guild_id=SERVER)
-        env.bot.get_guild = lambda id: env.guild
+        env.bot.guilds = [env.guild]
         cog, players = RosterCheck(env.bot), Players(env.bot)
         officers = env.guild.channel(OFFICERS)
         add = lambda name, member: players.addplayer.callback(players, env.interaction(env.admin), name, "SNOW", member, None)
