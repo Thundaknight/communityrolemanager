@@ -220,11 +220,11 @@ def test_application_shows_result_but_never_auto_approves(stfc):
             "Check failed: stfc.pro answered HTTP 503"
         )
 
-        # The result stays on the message after a decision.
+        # Approval still works as before; the application message is then removed.
         i = env.interaction(env.admin)
         await ApproveButton(app["id"]).callback(i)
-        names = [f.name for f in i.response.edit_message.call_args.kwargs["embed"].fields]
-        assert "Roster check" in names and thunder.role_ids() == [10]
+        assert thunder.role_ids() == [10]
+        apps.messages[app["message_id"]].delete.assert_awaited_once()
 
     run(go())
 

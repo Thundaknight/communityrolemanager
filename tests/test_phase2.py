@@ -86,21 +86,22 @@ def test_join_approve_welcome():
         assert "Only officers" in said(i)
         assert (await env.db.get_application(app["id"]))["status"] == "pending"
 
-        # An officer approves: role, roster entry, welcome message, buttons removed.
+        # An officer approves: role, roster entry, welcome message, and the application message is deleted.
         i = env.interaction(officer)
         await ApproveButton(app["id"]).callback(i)
         assert player.role_ids() == [10]
         member = await env.db.get_member(row["id"], player.id)
         assert (member["ingame_name"], member["source"], member["added_by"]) == ("Captain Kirk", "application", officer.id)
         assert welcome.sent[0][0] == "Welcome <@300> to **SNOW**! In-game name: Captain Kirk"
-        edit = i.response.edit_message.call_args.kwargs
-        assert edit["view"] is None and "Approved by <@200>" in edit["embed"].fields[-1].value
+        apps.messages[app["message_id"]].delete.assert_awaited_once()
+        assert "Approved <@300>" in i.followup.send.call_args.args[0]
+        assert i.followup.send.call_args.kwargs["ephemeral"] is True
         assert "Needs attention" not in i.followup.send.call_args.args[0]
 
         # Clicking again does nothing more.
         i = env.interaction(officer)
         await ApproveButton(app["id"]).callback(i)
-        assert "already approved" in i.followup.send.call_args.args[0]
+        assert "already approved" in said(i)
         assert len(welcome.sent) == 1
 
         # Already a member: Join is refused.
@@ -152,8 +153,11 @@ def test_deny_is_silent_and_can_reapply():
 
         done = await env.db.get_application(app["id"])
         assert (done["status"], done["reason"], done["decided_by"]) == ("denied", "Not in the alliance", officer.id)
-        embed = i.response.edit_message.call_args.kwargs["embed"]
-        assert [f.name for f in embed.fields][-2:] == ["Status", "Reason (officers only)"]
+        # The message is deleted; the reason lives on in the audit log, for officers only.
+        env.guild.channel(APPS).messages[app["message_id"]].delete.assert_awaited_once()
+        assert "Denied" in said(i) and i.response.send_message.call_args.kwargs["ephemeral"] is True
+        logged = (await env.db.recent_audit(SERVER, 1))[0]
+        assert logged["action"] == "Application denied" and "Reason: Not in the alliance" in logged["details"]
         assert player.role_ids() == [] and await env.db.get_member(row["id"], player.id) is None
         assert env.guild.channel(WELCOME).sent == []
 
@@ -218,11 +222,11 @@ def test_leave_and_withdraw():
         await view.confirm.callback(i)
         assert (await env.db.get_application(app["id"]))["status"] == "withdrawn"
         message = env.guild.channel(APPS).messages[app["message_id"]]
-        assert message.edit.call_args.kwargs["view"] is None
+        message.delete.assert_awaited_once()
         # An officer clicking the stale button afterwards is told it's handled.
         i = env.interaction(env.admin)
         await ApproveButton(app["id"]).callback(i)
-        assert "already withdrawn" in i.followup.send.call_args.args[0]
+        assert "already withdrawn" in said(i)
         assert player.role_ids() == []
 
         # Member: Leave removes the role and roster entry and tells the officers.
@@ -262,7 +266,8 @@ def test_join_guards():
         i = env.interaction(env.admin)
         await ApproveButton(app["id"]).callback(i)
         assert (await env.db.get_application(app["id"]))["status"] == "withdrawn"
-        assert "left the server" in i.followup.send.call_args.args[0]
+        assert "left the server" in said(i)
+        env.guild.channel(APPS).messages[app["message_id"]].delete.assert_awaited_once()
 
         # Deleted guild: old panel buttons answer politely.
         await env.db.remove_guild(row["id"])

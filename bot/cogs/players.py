@@ -26,7 +26,7 @@ from .applications import (
     clean_field,
     enforce_one_guild_per_game,
     notify_channel,
-    refresh_application_message,
+    delete_application_message,
     remove_membership,
 )
 
@@ -148,7 +148,7 @@ class Players(commands.Cog):
         # An application they already had waiting is now moot: close it as approved.
         pending = await bot.db.get_pending_application(row["id"], member.id)
         if pending is not None and await bot.db.decide_application(pending["id"], "approved", interaction.user.id):
-            await refresh_application_message(bot, interaction.guild, await bot.db.get_application(pending["id"]))
+            await delete_application_message(bot, interaction.guild, pending)
         await audit(bot, interaction.guild, interaction.user, "Player added", member.mention, f"{row['name']}: {name}")
         await interaction.followup.send(
             with_warnings(
@@ -314,7 +314,7 @@ class Players(commands.Cog):
             )
         for app in await bot.db.pending_applications_of_user(guild.id, user.id):
             if await bot.db.decide_application(app["id"], "withdrawn", None, "Closed: the applicant left the server"):
-                await refresh_application_message(bot, guild, await bot.db.get_application(app["id"]))
+                await delete_application_message(bot, guild, app)
 
 
 async def setup(bot):

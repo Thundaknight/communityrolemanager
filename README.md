@@ -77,6 +77,15 @@ The bot never gives the initiate role; onboarding does that.
 5. If nobody decides within 48 hours, the bot pings the officer role once as a reminder.
 6. **Leave** removes the role and roster entry, or withdraws a pending application.
 
+Once an application is approved, denied, withdrawn or closed, its message is deleted from the
+channel, along with any reminder posted for it, so the channel only shows applications still
+waiting. The decision, who made it and any denial reason are kept in the audit log, so set one
+with `/config auditlog`.
+
+Approve and Deny only work for that guild's officers, Officer+ and admins. Anyone else who clicks
+them gets a private "not permitted" note that only they can see, so it is safe for applications
+to appear in a channel other members can read.
+
 Buttons keep working after the bot restarts or updates.
 
 ## STFC roster check (stfc.pro)

@@ -88,7 +88,7 @@ def test_addplayer_moves_between_guilds_and_closes_pending_application():
         assert await env.db.get_member(snow["id"], kirk.id) is None
         assert "removed from **SNOW**" in env.guild.channel(OFFICERS).sent[-1][0]
         assert (await env.db.get_application(app["id"]))["status"] == "approved"
-        assert env.guild.channel(50).messages[app["message_id"]].edit.call_args.kwargs["view"] is None
+        env.guild.channel(50).messages[app["message_id"]].delete.assert_awaited_once()
 
     run(go())
 
@@ -190,7 +190,7 @@ def test_leaving_the_server_cleans_up():
         # The stale Approve button no longer does anything.
         i = env.interaction(env.admin)
         await ApproveButton(app["id"]).callback(i)
-        assert "already withdrawn" in followup(i)
+        assert "already withdrawn" in said(i)
 
         # Removing someone who already left still works for officers (plain User, no roles to touch).
         spock = FakeMember(env.guild, 301)

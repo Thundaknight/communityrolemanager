@@ -195,20 +195,24 @@ def application_view(app_id: int) -> discord.ui.View:
     return view
 
 
-async def refresh_application_message(bot, guild: discord.Guild, app) -> None:
-    """Redraw an application message from the database, with its buttons removed."""
-    if app["channel_id"] is None or app["message_id"] is None:
+async def delete_application_message(bot, guild: discord.Guild, app) -> None:
+    """Remove a finished application's message (and its reminder, if one was posted) so the
+    channel doesn't fill up. The decision itself stays in the audit log and the database."""
+    app = await bot.db.get_application(app["id"]) or app
+    if app["channel_id"] is None:
         return
     channel = guild.get_channel(app["channel_id"])
-    guild_row = await bot.db.get_guild_by_id(app["guild_id"])
-    if channel is None or guild_row is None:
+    if channel is None:
         return
-    try:
-        await channel.get_partial_message(app["message_id"]).edit(
-            embed=application_embed(app, guild_row), view=None
-        )
-    except discord.HTTPException as exc:
-        log.warning("Could not update application message %s: %s", app["message_id"], exc)
+    for message_id in (app["message_id"], app["reminder_message_id"]):
+        if message_id is None:
+            continue
+        try:
+            await channel.get_partial_message(message_id).delete()
+        except discord.NotFound:
+            pass  # someone already deleted it by hand
+        except discord.HTTPException as exc:
+            log.warning("Could not delete application message %s: %s", message_id, exc)
 
 
 # ---- joining --------------------------------------------------------------------
@@ -373,7 +377,7 @@ class ConfirmLeave(discord.ui.View):
             app = await bot.db.get_pending_application(guild_row["id"], user.id)
             if app is None or not await bot.db.decide_application(app["id"], "withdrawn", None):
                 raise BotError("That application has already been handled.")
-            await refresh_application_message(bot, interaction.guild, await bot.db.get_application(app["id"]))
+            await delete_application_message(bot, interaction.guild, app)
             await audit(bot, interaction.guild, user, "Application withdrawn", guild_row["name"])
             text = f"Your application to **{guild_row['name']}** was withdrawn."
         await interaction.response.edit_message(content=text, view=None)
@@ -451,9 +455,10 @@ async def load_for_decision(interaction: discord.Interaction, app_id: int):
 
 
 async def show_already_decided(interaction: discord.Interaction, app_id: int, guild_row) -> None:
+    """Someone clicked a button on an application that was already dealt with: say so and tidy up."""
     app = await interaction.client.db.get_application(app_id)
-    await interaction.response.edit_message(embed=application_embed(app, guild_row), view=None)
-    await interaction.followup.send(f"This application was already {app['status']}.", ephemeral=True)
+    await reply_private(interaction, f"This application was already {app['status']}.")
+    await delete_application_message(interaction.client, interaction.guild, app)
 
 
 class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:approve:(?P<aid>\d+)"):
@@ -479,9 +484,8 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
         member = guild.get_member(app["user_id"])
         if member is None:
             await bot.db.decide_application(self.app_id, "withdrawn", None, "Closed: the applicant left the server")
-            app = await bot.db.get_application(self.app_id)
-            await interaction.response.edit_message(embed=application_embed(app, guild_row), view=None)
-            await interaction.followup.send("That member has left the server, so the application was closed.", ephemeral=True)
+            await reply_private(interaction, "That member has left the server, so the application was closed.")
+            await delete_application_message(bot, guild, app)
             return
 
         # Claim the application first so two officers clicking together can't both approve.
@@ -489,7 +493,8 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
             await show_already_decided(interaction, self.app_id, guild_row)
             return
         app = await bot.db.get_application(self.app_id)
-        await interaction.response.edit_message(embed=application_embed(app, guild_row), view=None)
+        # Roles and the welcome message can take longer than Discord's 3-second reply window.
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
         details = json.loads(app["details"])
         ingame = ingame_name_from(details)
@@ -530,6 +535,7 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
                 warnings.append(f"I couldn't post the welcome message in {welcome_channel.mention}: {exc}")
 
         await audit(bot, guild, interaction.user, "Application approved", member.mention, f"{guild_row['name']}: {ingame}")
+        await delete_application_message(bot, guild, app)
         await interaction.followup.send(
             with_warnings(f"Approved {member.mention} into **{guild_row['name']}**.", warnings),
             ephemeral=True,
@@ -559,7 +565,10 @@ class DenyModal(discord.ui.Modal, title="Deny application"):
             await show_already_decided(interaction, self.app_id, guild_row)
             return
         app = await bot.db.get_application(self.app_id)
-        await interaction.response.edit_message(embed=application_embed(app, guild_row), view=None)
+        await interaction.response.send_message(
+            "Denied. The player was not notified and can apply again.", ephemeral=True
+        )
+        await delete_application_message(bot, interaction.guild, app)
         await audit(
             bot,
             interaction.guild,
@@ -568,7 +577,6 @@ class DenyModal(discord.ui.Modal, title="Deny application"):
             f"<@{app['user_id']}>",
             f"{guild_row['name']}" + (f"\nReason: {reason}" if reason else ""),
         )
-        await interaction.followup.send("Denied. The player was not notified and can apply again.", ephemeral=True)
 
 
 class DenyButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:deny:(?P<aid>\d+)"):
@@ -636,9 +644,12 @@ class Applications(commands.Cog):
             mentions = discord.AllowedMentions(everyone=False, users=False, roles=True)
             try:
                 try:
-                    await channel.get_partial_message(app["message_id"]).reply(text, allowed_mentions=mentions)
+                    reminder = await channel.get_partial_message(app["message_id"]).reply(text, allowed_mentions=mentions)
                 except discord.HTTPException:
-                    await channel.send(text, allowed_mentions=mentions)
+                    reminder = await channel.send(text, allowed_mentions=mentions)
+                if isinstance(getattr(reminder, "id", None), int):
+                    # Remembered so it is deleted along with the application once decided.
+                    await self.bot.db.set_reminder_message(app["id"], reminder.id)
                 sent += 1
             except discord.HTTPException as exc:
                 log.warning("Could not send reminder for application %s: %s", app["id"], exc)

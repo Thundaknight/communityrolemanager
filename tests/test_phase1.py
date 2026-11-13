@@ -58,7 +58,10 @@ class FakeChannel:
 
     def _message(self, mid):
         if mid not in self.messages:
-            self.messages[mid] = SimpleNamespace(id=mid, edit=AsyncMock(), reply=AsyncMock(), delete=AsyncMock())
+            self.messages[mid] = SimpleNamespace(
+                id=mid, edit=AsyncMock(), delete=AsyncMock(),
+                reply=AsyncMock(return_value=SimpleNamespace(id=mid + 900000)),
+            )
         return self.messages[mid]
 
     async def send(self, content=None, **kwargs):

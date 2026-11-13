@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -171,7 +171,10 @@ PRAGMA foreign_keys = ON;
 # v4: the daily roster check can be switched off per guild. Existing guilds keep it on.
 _SCHEMA_V4 = "ALTER TABLE guilds ADD COLUMN daily_check_enabled INTEGER NOT NULL DEFAULT 1;"
 
-MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4}
+# v5: remember the 48-hour reminder message so it can be deleted with its application.
+_SCHEMA_V5 = "ALTER TABLE applications ADD COLUMN reminder_message_id INTEGER;"
+
+MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -513,6 +516,9 @@ class Database:
             "AND created_at <= ? ORDER BY created_at",
             (created_before,),
         )
+
+    async def set_reminder_message(self, app_id: int, message_id: int) -> None:
+        await self._run("UPDATE applications SET reminder_message_id = ? WHERE id = ?", (message_id, app_id))
 
     async def mark_reminder_sent(self, app_id: int) -> None:
         await self._run("UPDATE applications SET reminder_sent_at = ? WHERE id = ?", (now(), app_id))
