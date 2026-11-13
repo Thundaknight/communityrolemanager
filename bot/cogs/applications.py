@@ -22,6 +22,7 @@ from ..common import (
     BotError,
     audit,
     change_roles,
+    guild_display,
     is_officer_or_admin,
     render_welcome,
     with_warnings,
@@ -128,7 +129,7 @@ async def enforce_one_guild_per_game(bot, guild: discord.Guild, guild_row, membe
         old_row = {"id": old["guild_id"], "member_role_id": old["member_role_id"]}
         _, w = await remove_membership(bot, guild, old_row, member.id, f"Moved to {guild_row['name']}")
         warnings.extend(w)
-        await audit(bot, guild, actor, "Player moved", member.mention, f"{old['guild_name']} → {guild_row['name']}")
+        await audit(bot, guild, actor, "Player moved", member.mention, f"{old['guild_name']} → {guild_display(guild_row)}")
         await notify_channel(
             guild,
             old["officer_channel_id"],
@@ -307,7 +308,7 @@ class JoinModal(discord.ui.Modal):
             interaction.guild,
             interaction.user,
             "Application submitted",
-            guild_row["name"],
+            guild_display(guild_row),
             ingame_name_from(details),
         )
         await reply_private(
@@ -362,7 +363,7 @@ class ConfirmLeave(discord.ui.View):
             )
             if row is None:
                 raise BotError(f"You're not in **{guild_row['name']}**.")
-            await audit(bot, interaction.guild, user, "Player left", guild_row["name"], row["ingame_name"])
+            await audit(bot, interaction.guild, user, "Player left", guild_display(guild_row), row["ingame_name"])
             await notify_channel(
                 interaction.guild,
                 guild_row["officer_channel_id"],
@@ -378,7 +379,7 @@ class ConfirmLeave(discord.ui.View):
             if app is None or not await bot.db.decide_application(app["id"], "withdrawn", None):
                 raise BotError("That application has already been handled.")
             await delete_application_message(bot, interaction.guild, app)
-            await audit(bot, interaction.guild, user, "Application withdrawn", guild_row["name"])
+            await audit(bot, interaction.guild, user, "Application withdrawn", guild_display(guild_row))
             text = f"Your application to **{guild_row['name']}** was withdrawn."
         await interaction.response.edit_message(content=text, view=None)
         self.stop()
@@ -534,7 +535,7 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
             except discord.HTTPException as exc:
                 warnings.append(f"I couldn't post the welcome message in {welcome_channel.mention}: {exc}")
 
-        await audit(bot, guild, interaction.user, "Application approved", member.mention, f"{guild_row['name']}: {ingame}")
+        await audit(bot, guild, interaction.user, "Application approved", member.mention, f"{guild_display(guild_row)}: {ingame}")
         await delete_application_message(bot, guild, app)
         await interaction.followup.send(
             with_warnings(f"Approved {member.mention} into **{guild_row['name']}**.", warnings),
@@ -575,7 +576,7 @@ class DenyModal(discord.ui.Modal, title="Deny application"):
             interaction.user,
             "Application denied",
             f"<@{app['user_id']}>",
-            f"{guild_row['name']}" + (f"\nReason: {reason}" if reason else ""),
+            f"{guild_display(guild_row)}" + (f"\nReason: {reason}" if reason else ""),
         )
 
 

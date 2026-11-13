@@ -20,6 +20,7 @@ from ..common import (
     describe_officers,
     game_autocomplete,
     guild_autocomplete,
+    guild_display,
     hierarchy_warnings,
     render_welcome,
     require_admin,
@@ -90,7 +91,7 @@ class WelcomeModal(discord.ui.Modal):
             interaction.guild,
             interaction.user,
             "Welcome message changed" if text else "Welcome message reset",
-            self.guild_row["name"],
+            guild_display(self.guild_row),
             text or "",
         )
         preview = render_welcome(
@@ -127,7 +128,7 @@ class ConfirmRemove(discord.ui.View):
             return
         await self.bot.db.remove_guild(row["id"])
         await delete_panel(interaction.guild, row)
-        await audit(self.bot, interaction.guild, interaction.user, "Guild removed", row["name"], row["game_name"])
+        await audit(self.bot, interaction.guild, interaction.user, "Guild removed", guild_display(row), row["game_name"])
         await interaction.response.edit_message(
             content=f"Removed **{row['name']}** and its officer and player records. Discord roles were left in place.",
             view=None,
@@ -281,7 +282,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             await swap(plus, row["officer_plus_role_id"], changes["officer_plus_role_id"])
 
         summary = "\n".join(f"{k.removesuffix('_id').replace('_', ' ')}: {_role(v)}" for k, v in changes.items())
-        await audit(self.bot, interaction.guild, interaction.user, "Guild roles changed", row["name"], summary)
+        await audit(self.bot, interaction.guild, interaction.user, "Guild roles changed", guild_display(row), summary)
         text = f"Updated roles for **{row['name']}**:\n{summary}\nRole swaps applied to existing holders: {moved}."
         # De-duplicate repeated warnings from many members.
         await interaction.followup.send(with_warnings(text, list(dict.fromkeys(warnings))[:10]), ephemeral=True)
@@ -321,7 +322,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         summary = "\n".join(
             f"{k.removesuffix('_channel_id').capitalize()}: {_channel(v)}" for k, v in changes.items()
         )
-        await audit(self.bot, interaction.guild, interaction.user, "Guild channels changed", row["name"], summary)
+        await audit(self.bot, interaction.guild, interaction.user, "Guild channels changed", guild_display(row), summary)
         await interaction.response.send_message(
             with_warnings(f"Updated channels for **{row['name']}**:\n{summary}", warnings), ephemeral=True
         )
@@ -351,7 +352,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
                     "(for WoW: Forever, the guild's exact in-game name). To unlink, leave every option empty."
                 )
             await self.bot.db.update_guild(row["id"], ingame_link=None)
-            await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], "unlinked")
+            await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", guild_display(row), "unlinked")
             await interaction.response.send_message(
                 f"Unlinked **{row['name']}**. No roster checks will run for it.", ephemeral=True
             )
@@ -362,7 +363,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             # No checker for this game yet: keep the identifier for when one exists.
             value = ingame_id.strip()
             await self.bot.db.update_guild(row["id"], ingame_link=value)
-            await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], value)
+            await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", guild_display(row), value)
             await interaction.response.send_message(
                 f"Saved `{value}` for **{row['name']}**. {row['game_name']} has no roster check yet, "
                 "so it isn't used for now.",
@@ -389,7 +390,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             found = checker.describe_link(value)
             warnings.append(f"I saved the link but couldn't confirm it right now: {exc}.")
         await self.bot.db.update_guild(row["id"], ingame_link=value)
-        await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", row["name"], found)
+        await audit(self.bot, interaction.guild, interaction.user, "Guild API link changed", guild_display(row), found)
         await interaction.followup.send(
             with_warnings(f"Linked **{row['name']}** to {found}.", warnings), ephemeral=True
         )
@@ -409,7 +410,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             raise BotError(f"I couldn't post the panel in {channel.mention}: {exc}")
         await delete_panel(interaction.guild, row)  # one panel per guild; the old one is replaced
         await self.bot.db.update_guild(row["id"], panel_channel_id=channel.id, panel_message_id=message.id)
-        await audit(self.bot, interaction.guild, interaction.user, "Panel posted", row["name"], channel.mention)
+        await audit(self.bot, interaction.guild, interaction.user, "Panel posted", guild_display(row), channel.mention)
         warnings = []
         if row["applications_channel_id"] is None:
             warnings.append("No applications channel is set, so Join won't work yet. Use `/guild channels`.")
@@ -437,7 +438,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         await self.bot.db.update_guild(row["id"], daily_check_enabled=1 if enabled else 0)
         await audit(
             self.bot, interaction.guild, interaction.user,
-            "Daily roster check turned on" if enabled else "Daily roster check turned off", row["name"],
+            "Daily roster check turned on" if enabled else "Daily roster check turned off", guild_display(row),
         )
         if enabled:
             text = f"The daily roster check for **{row['name']}** is on."

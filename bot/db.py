@@ -459,7 +459,8 @@ class Database:
 
     async def officer_posts_of_user(self, server_id: int, user_id: int) -> list[aiosqlite.Row]:
         return await self._all(
-            "SELECT o.*, gu.name AS guild_name FROM officers o JOIN guilds gu ON gu.id = o.guild_id "
+            "SELECT o.*, gu.name AS guild_name, ga.name AS game_name FROM officers o "
+            "JOIN guilds gu ON gu.id = o.guild_id JOIN games ga ON ga.id = gu.game_id "
             "WHERE o.server_id = ? AND o.user_id = ?",
             (server_id, user_id),
         )

@@ -16,6 +16,7 @@ from ..common import (
     audit,
     change_roles,
     guild_autocomplete,
+    guild_display,
     is_admin,
     is_officer_or_admin,
     officer_level,
@@ -150,7 +151,7 @@ class Players(commands.Cog):
         pending = await bot.db.get_pending_application(row["id"], member.id)
         if pending is not None and await bot.db.decide_application(pending["id"], "approved", interaction.user.id):
             await delete_application_message(bot, interaction.guild, pending)
-        await audit(bot, interaction.guild, interaction.user, "Player added", member.mention, f"{row['name']}: {name}")
+        await audit(bot, interaction.guild, interaction.user, "Player added", member.mention, f"{guild_display(row)}: {name}")
         await interaction.followup.send(
             with_warnings(
                 f"Added {member.mention} to **{row['name']}** as **{discord.utils.escape_markdown(name)}**.", warnings
@@ -174,7 +175,7 @@ class Players(commands.Cog):
             raise BotError(f"{member.mention} is not registered in **{row['name']}**.")
         await audit(
             bot, interaction.guild, interaction.user, "Player removed", member.mention,
-            f"{row['name']}: {removed['ingame_name']}",
+            f"{guild_display(row)}: {removed['ingame_name']}",
         )
         await interaction.response.send_message(
             with_warnings(
@@ -213,7 +214,7 @@ class Players(commands.Cog):
         await bot.db.update_member(row["id"], member.id, name, merged)
         await audit(
             bot, interaction.guild, interaction.user, "Player edited", member.mention,
-            f"{row['name']}: {existing['ingame_name']} → {name}",
+            f"{guild_display(row)}: {existing['ingame_name']} → {name}",
         )
         await interaction.response.send_message(
             f"{member.mention} in **{row['name']}**: **{discord.utils.escape_markdown(existing['ingame_name'])}** "
@@ -303,19 +304,19 @@ class Players(commands.Cog):
             await bot.db.remove_member(entry["guild_id"], user.id)
             await audit(
                 bot, guild, None, "Player removed (left the server)", f"{user} ({user.id})",
-                f"{entry['guild_name']}: {entry['ingame_name']}",
+                f"{entry['guild_name']} ({entry['game_name']}): {entry['ingame_name']}",
             )
             await notify_channel(
                 guild,
                 entry["officer_channel_id"],
                 f"**{discord.utils.escape_markdown(entry['ingame_name'])}** ({discord.utils.escape_markdown(str(user))}) "
-                f"left the server and was removed from the **{entry['guild_name']}** roster.",
+                f"left the server and was removed from the **{entry['guild_name']}** ({entry['game_name']}) roster.",
             )
         for post in await bot.db.officer_posts_of_user(guild.id, user.id):
             await bot.db.remove_officer(post["guild_id"], user.id)
             await audit(
                 bot, guild, None, "Officer removed (left the server)", f"{user} ({user.id})",
-                f"{post['guild_name']} (was {LEVEL_LABEL[post['level']]})",
+                f"{post['guild_name']} ({post['game_name']}) (was {LEVEL_LABEL[post['level']]})",
             )
         for app in await bot.db.pending_applications_of_user(guild.id, user.id):
             if await bot.db.decide_application(app["id"], "withdrawn", None, "Closed: the applicant left the server"):

@@ -14,6 +14,7 @@ from ..common import (
     change_roles,
     describe_officers,
     guild_autocomplete,
+    guild_display,
     is_admin,
     officer_level,
     require_admin,
@@ -43,7 +44,7 @@ class Officers(commands.GroupCog, group_name="officer", group_description="Manag
         warnings = await change_roles(
             member, add=[row["officer_role_id"]], reason=f"Officer of {row['name']}, added by {interaction.user}"
         )
-        await audit(self.bot, interaction.guild, interaction.user, "Officer added", member.mention, row["name"])
+        await audit(self.bot, interaction.guild, interaction.user, "Officer added", member.mention, guild_display(row))
         await interaction.response.send_message(
             with_warnings(f"{member.mention} is now an Officer of **{row['name']}**.", warnings),
             ephemeral=True,
@@ -79,7 +80,7 @@ class Officers(commands.GroupCog, group_name="officer", group_description="Manag
             interaction.user,
             "Officer removed",
             member.mention,
-            f"{row['name']} (was {LEVEL_LABEL[level]})",
+            f"{guild_display(row)} (was {LEVEL_LABEL[level]})",
         )
         await interaction.response.send_message(
             with_warnings(f"{member.mention} is no longer an officer of **{row['name']}**.", warnings),
@@ -122,7 +123,7 @@ class Officers(commands.GroupCog, group_name="officer", group_description="Manag
             interaction.user,
             "Officer level changed",
             member.mention,
-            f"{row['name']}: {was} → {LEVEL_LABEL[target]}",
+            f"{guild_display(row)}: {was} → {LEVEL_LABEL[target]}",
         )
         await interaction.response.send_message(
             with_warnings(f"{member.mention} is now an {LEVEL_LABEL[target]} of **{row['name']}**.", warnings),
