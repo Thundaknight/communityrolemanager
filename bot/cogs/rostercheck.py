@@ -77,18 +77,11 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
         api = await get_roster(checker, guild_row["ingame_link"], max_age=0 if fresh else 600)
         not_in_game: list[tuple[int, str]] = []
         matched: set[int] = set()
-        alts = await bot.db.list_alts(guild_row["id"])
-        await checker.prepare(api, [m["ingame_name"] for m in roster] + [a["ingame_name"] for a in alts])
+        await checker.prepare(api, [m["ingame_name"] for m in roster])
         for m in roster:
             entry = await checker.find(api, m["ingame_name"], json.loads(m["extra"] or "{}"))
             if entry is None:
                 not_in_game.append((m["user_id"], m["ingame_name"]))
-            else:
-                matched.add(id(entry))
-        for a in alts:  # alts are registered characters too, so they must not show as "unregistered"
-            entry = await checker.find(api, a["ingame_name"], json.loads(a["extra"] or "{}"))
-            if entry is None:
-                not_in_game.append((a["user_id"], f"{a['ingame_name']}, alt"))
             else:
                 matched.add(id(entry))
     except CheckError as exc:
@@ -126,6 +119,7 @@ def format_report(guild_row, c: Comparison, detailed: bool) -> str:
         lines.append(
             f"**Has the role but isn't registered ({len(c.role_not_registered)}):** "
             + _listed([f"<@{u}>" for u in c.role_not_registered])
+            + " (shown as Unlinked in `/roster`; they can use `/linkname`)"
         )
     if c.registered_no_role:
         lines.append(

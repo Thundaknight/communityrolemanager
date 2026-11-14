@@ -81,11 +81,6 @@ async def my_guild_autocomplete(interaction: discord.Interaction, current: str) 
     return choices[:25]
 
 
-def alt_suffix(alts, guild_id: int) -> str:
-    names = [discord.utils.escape_markdown(a["ingame_name"]) for a in alts if a["guild_id"] == guild_id]
-    return f" · alts: {', '.join(names)}" if names else ""
-
-
 class RosterView(discord.ui.View):
     """Previous/Next paging over a snapshot of the roster. Shown privately to one person."""
 
@@ -188,13 +183,11 @@ class Players(commands.Cog):
         bot = self.bot
         row = await require_guild(bot, interaction, guild)
         await require_officer(bot, interaction, row)
-        alt_count = len(await bot.db.alts_of_member(row["id"], member.id))
         removed, warnings = await remove_membership(
             bot, interaction.guild, row, member.id, f"Removed from {row['name']} by {interaction.user}"
         )
         if removed is None:
             raise BotError(f"{member.mention} is not registered in **{row['name']}**.")
-
         await audit(
             bot, interaction.guild, interaction.user, "Player removed", member.mention,
             f"{guild_display(row)}: {removed['ingame_name']}",
@@ -202,7 +195,7 @@ class Players(commands.Cog):
         await interaction.response.send_message(
             with_warnings(
                 f"Removed {member.mention} (**{discord.utils.escape_markdown(removed['ingame_name'])}**) "
-                f"from **{row['name']}**." + (f" Their {alt_count} alt(s) were removed too." if alt_count else ""),
+                f"from **{row['name']}**.",
                 warnings,
             ),
             ephemeral=True,
@@ -254,9 +247,6 @@ class Players(commands.Cog):
         row = await require_guild(bot, interaction, guild)
         await require_officer(bot, interaction, row)
         lines = []
-        alts_by_user: dict[int, list[str]] = {}
-        for a in await bot.db.list_alts(row["id"]):
-            alts_by_user.setdefault(a["user_id"], []).append(discord.utils.escape_markdown(a["ingame_name"]))
         for m in await bot.db.list_members(row["id"]):
             person = interaction.guild.get_member(m["user_id"])
             who = (
@@ -265,10 +255,18 @@ class Players(commands.Cog):
                 else f"<@{m['user_id']}> (not in server)"
             )
             added = discord.utils.format_dt(_dt(m["added_at"]), "d")
-            line = f"**{discord.utils.escape_markdown(m['ingame_name'])}**{describe_extra(m['extra'])} · {who} · {added}"
-            if m["user_id"] in alts_by_user:
-                line += f" · alts: {', '.join(alts_by_user[m['user_id']])}"
-            lines.append(line)
+            lines.append(
+                f"**{discord.utils.escape_markdown(m['ingame_name'])}**{describe_extra(m['extra'])} · {who} · {added}"
+            )
+        # Everyone holding the member role who isn't registered yet shows as unlinked.
+        registered = {m["user_id"] for m in await bot.db.list_members(row["id"])}
+        role = interaction.guild.get_role(row["member_role_id"]) if row["member_role_id"] else None
+        unlinked = sorted(
+            (p for p in (role.members if role else []) if not p.bot and p.id not in registered),
+            key=lambda p: p.display_name.lower(),
+        )
+        for p in unlinked:
+            lines.append(f"**Unlinked** · <@{p.id}> ({discord.utils.escape_markdown(p.display_name)})")
         view = RosterView(f"{row['name']} roster", lines)
         await interaction.response.send_message(
             embed=view.embed(), view=view if view.pages > 1 else discord.utils.MISSING, ephemeral=True
@@ -292,11 +290,9 @@ class Players(commands.Cog):
         if not entries:
             text = f"{member.mention} has no registrations in the guilds you can see."
         else:
-            alts = await bot.db.alts_of_user(interaction.guild_id, member.id)
             text = f"Registrations for {member.mention}:\n" + "\n".join(
                 f"- **{e['guild_name']}** ({e['game_name']}): "
                 f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}"
-                + alt_suffix(alts, e["guild_id"])
                 for e in entries
             )
         await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -388,11 +384,9 @@ class Players(commands.Cog):
         bot = self.bot
         entries = await bot.db.memberships_of_user(interaction.guild_id, interaction.user.id)
         pending = await bot.db.pending_applications_of_user(interaction.guild_id, interaction.user.id)
-        alts = await bot.db.alts_of_user(interaction.guild_id, interaction.user.id)
         lines = [
             f"- **{e['guild_name']}** ({e['game_name']}): "
             f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}"
-            + alt_suffix(alts, e["guild_id"])
             for e in entries
         ]
         lines += [f"- **{p['guild_name']}**: application waiting for an officer" for p in pending]
