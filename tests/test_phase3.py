@@ -239,3 +239,41 @@ def test_whois_search_by_ingame_name_and_alts():
             await players.whois.callback(players, env.interaction(env.admin), None, None)
 
     run(go())
+
+
+def test_removeplayer_takes_role_from_unregistered_holder():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env)
+        players = Players(env.bot)
+        officer = await officer_of(env, snow)
+        kirk = FakeMember(env.guild, 300)
+        await kirk.add_roles(env.guild.role(10))  # given the role by hand, never registered
+
+        # A stranger can't do it.
+        with pytest.raises(BotError):
+            await players.removeplayer.callback(players, env.interaction(FakeMember(env.guild, 399)), "SNOW", kirk)
+        assert kirk.role_ids() == [10]
+
+        # An officer of that guild can, and the audit log records it.
+        i = env.interaction(officer)
+        await players.removeplayer.callback(players, i, "SNOW", kirk)
+        assert kirk.role_ids() == [] and "only took the member role" in said(i)
+        logged = (await env.db.recent_audit(SERVER, 1))[0]
+        assert logged["action"] == "Player removed" and "not registered" in logged["details"]
+
+        # Nothing to remove: neither registered nor holding the role.
+        with pytest.raises(BotError):
+            await players.removeplayer.callback(players, env.interaction(env.admin), "SNOW", kirk)
+
+        # Admins can do it too, and a different guild's officer cannot.
+        spock = FakeMember(env.guild, 301)
+        await spock.add_roles(env.guild.role(10))
+        other = await setup_guild(env, "Rebels", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        rebel_officer = await officer_of(env, other, id=250)
+        with pytest.raises(BotError):
+            await players.removeplayer.callback(players, env.interaction(rebel_officer), "SNOW", spock)
+        await players.removeplayer.callback(players, env.interaction(env.admin), "SNOW", spock)
+        assert spock.role_ids() == []
+
+    run(go())

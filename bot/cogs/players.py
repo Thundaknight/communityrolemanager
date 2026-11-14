@@ -193,7 +193,29 @@ class Players(commands.Cog):
             bot, interaction.guild, row, member.id, f"Removed from {row['name']} by {interaction.user}"
         )
         if removed is None:
-            raise BotError(f"{member.mention} is not registered in **{row['name']}**.")
+            # Not on the roster. They may still hold the guild's role (given by hand), so take it away.
+            person = interaction.guild.get_member(member.id)
+            role_id = row["member_role_id"]
+            if person is None or not any(r.id == role_id for r in person.roles):
+                raise BotError(
+                    f"{member.mention} is not registered in **{row['name']}** and doesn't hold its member role."
+                )
+            warnings = await change_roles(
+                person, remove=[role_id], reason=f"Removed from {row['name']} by {interaction.user}"
+            )
+            await audit(
+                bot, interaction.guild, interaction.user, "Player removed", member.mention,
+                f"{guild_display(row)}: role only (not registered)",
+            )
+            await interaction.response.send_message(
+                with_warnings(
+                    f"{member.mention} wasn't registered in **{row['name']}**, so I only took the member role away.",
+                    warnings,
+                ),
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
 
         await audit(
             bot, interaction.guild, interaction.user, "Player removed", member.mention,
