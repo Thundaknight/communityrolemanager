@@ -30,6 +30,7 @@ from .applications import (
     clean_field,
     enforce_one_guild_per_game,
     notify_channel,
+    post_welcome,
     delete_application_message,
     remove_membership,
 )
@@ -132,7 +133,14 @@ class Players(commands.Cog):
     @app_commands.guild_only()
     @app_commands.command(name="addplayer", description="Add an existing player to a guild without an application")
     @app_commands.describe(
-        playername="Their in-game name", guild="The guild or alliance", member="Their Discord account", extra=EXTRA_HELP
+        playername="Their in-game name",
+        guild="The guild or alliance",
+        member="Their Discord account",
+        extra=EXTRA_HELP,
+        send_welcome="Post the guild's welcome message? (default: no)",
+    )
+    @app_commands.choices(
+        send_welcome=[app_commands.Choice(name="Yes", value="yes"), app_commands.Choice(name="No", value="no")]
     )
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def addplayer(
@@ -142,6 +150,7 @@ class Players(commands.Cog):
         guild: str,
         member: discord.Member,
         extra: Optional[app_commands.Range[str, 1, 64]] = None,
+        send_welcome: Optional[str] = "no",
     ):
         bot = self.bot
         row = await require_guild(bot, interaction, guild)
@@ -171,11 +180,46 @@ class Players(commands.Cog):
         pending = await bot.db.get_pending_application(row["id"], member.id)
         if pending is not None and await bot.db.decide_application(pending["id"], "approved", interaction.user.id):
             await delete_application_message(bot, interaction.guild, pending)
+        welcomed = send_welcome == "yes"
+        if welcomed:
+            warning = await post_welcome(interaction.guild, row, member, name, extras)
+            if warning:
+                warnings.append(warning)
         await audit(bot, interaction.guild, interaction.user, "Player added", member.mention, f"{guild_display(row)}: {name}")
         await interaction.followup.send(
             with_warnings(
-                f"Added {member.mention} to **{row['name']}** as **{discord.utils.escape_markdown(name)}**.", warnings
+                f"Added {member.mention} to **{row['name']}** as **{discord.utils.escape_markdown(name)}**."
+                + (" Welcome message posted." if welcomed and not any("welcome" in w for w in warnings) else ""),
+                warnings,
             ),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    # ---- /rewelcome -------------------------------------------------------
+    @app_commands.guild_only()
+    @app_commands.command(name="rewelcome", description="Send a registered player's welcome message again")
+    @app_commands.describe(guild="The guild or alliance", member="The player to welcome")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def rewelcome(self, interaction: discord.Interaction, guild: str, member: discord.Member):
+        bot = self.bot
+        row = await require_guild(bot, interaction, guild)
+        await require_officer(bot, interaction, row)
+        entry = await bot.db.get_member(row["id"], member.id)
+        if entry is None:
+            raise BotError(
+                f"{member.mention} isn't registered in **{row['name']}**, so there's no in-game name to welcome. "
+                "Register them with `/addplayer` first."
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        warning = await post_welcome(
+            interaction.guild, row, member, entry["ingame_name"], json.loads(entry["extra"] or "{}")
+        )
+        if warning:
+            raise BotError(warning)
+        await audit(bot, interaction.guild, interaction.user, "Welcome re-sent", member.mention, guild_display(row))
+        await interaction.followup.send(
+            f"Sent {member.mention}'s welcome message for **{row['name']}** in <#{row['welcome_channel_id']}>.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )

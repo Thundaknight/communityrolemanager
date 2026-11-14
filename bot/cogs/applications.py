@@ -429,7 +429,7 @@ async def welcome_level(guild_row, app, ingame: str, extra: dict) -> Optional[in
     Looked up only when the guild's message uses it; falls back to the level seen at application time."""
     if "{level}" not in (guild_row["welcome_message"] or ""):
         return None
-    stored = json.loads(app["api_result"]).get("level") if app["api_result"] else None
+    stored = json.loads(app["api_result"]).get("level") if app is not None and app["api_result"] else None
     checker = get_checker(guild_row["checker"])
     if checker is None or not guild_row["ingame_link"]:
         return stored
@@ -438,6 +438,28 @@ async def welcome_level(guild_row, app, ingame: str, extra: dict) -> Optional[in
     except asyncio.TimeoutError:
         return stored
     return fresh.get("level") if fresh.get("level") is not None else stored
+
+
+async def post_welcome(guild, guild_row, member, ingame: str, extra: dict, app=None) -> Optional[str]:
+    """Post the guild's welcome message in its welcome channel. Returns a warning if it couldn't be posted."""
+    channel = guild.get_channel(guild_row["welcome_channel_id"]) if guild_row["welcome_channel_id"] else None
+    if channel is None:
+        return "No welcome channel is set for this guild, so no welcome message was posted."
+    try:
+        await channel.send(
+            render_welcome(
+                guild_row["welcome_message"],
+                member=member.mention,
+                ingame_name=discord.utils.escape_markdown(ingame),
+                guild=guild_row["name"],
+                game=guild_row["game_name"],
+                level=await welcome_level(guild_row, app, ingame, extra),
+            ),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
+        )
+    except discord.HTTPException as exc:
+        return f"I couldn't post the welcome message in {channel.mention}: {exc}"
+    return None
 
 
 # ---- deciding -------------------------------------------------------------------
@@ -516,24 +538,9 @@ class ApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rb:app
             )
         )
 
-        welcome_channel = guild.get_channel(guild_row["welcome_channel_id"]) if guild_row["welcome_channel_id"] else None
-        if welcome_channel is None:
-            warnings.append("No welcome channel is set for this guild, so no welcome message was posted.")
-        else:
-            try:
-                await welcome_channel.send(
-                    render_welcome(
-                        guild_row["welcome_message"],
-                        member=member.mention,
-                        ingame_name=discord.utils.escape_markdown(ingame),
-                        guild=guild_row["name"],
-                        game=guild_row["game_name"],
-                        level=await welcome_level(guild_row, app, ingame, extra),
-                    ),
-                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
-                )
-            except discord.HTTPException as exc:
-                warnings.append(f"I couldn't post the welcome message in {welcome_channel.mention}: {exc}")
+        warning = await post_welcome(guild, guild_row, member, ingame, extra, app)
+        if warning:
+            warnings.append(warning)
 
         await audit(bot, guild, interaction.user, "Application approved", member.mention, f"{guild_display(guild_row)}: {ingame}")
         await delete_application_message(bot, guild, app)

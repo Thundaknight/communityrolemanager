@@ -10,7 +10,7 @@ from bot.common import BotError
 from bot.db import OFFICER, OFFICER_PLUS
 
 from .test_phase1 import SERVER, Env, FakeMember, run, said
-from .test_phase2 import APPS, OFFICERS, apply, officer_of, setup_guild
+from .test_phase2 import APPS, OFFICERS, WELCOME, apply, officer_of, setup_guild
 
 
 def followup(i):
@@ -275,5 +275,43 @@ def test_removeplayer_takes_role_from_unregistered_holder():
             await players.removeplayer.callback(players, env.interaction(rebel_officer), "SNOW", spock)
         await players.removeplayer.callback(players, env.interaction(env.admin), "SNOW", spock)
         assert spock.role_ids() == []
+
+    run(go())
+
+
+def test_addplayer_send_welcome_option_and_rewelcome():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env)
+        players = Players(env.bot)
+        welcome = env.guild.channel(WELCOME)
+        officer = await officer_of(env, snow)
+        kirk, spock, scotty = (FakeMember(env.guild, n) for n in (300, 301, 302))
+
+        # Default: no welcome message. Explicit "no": none either.
+        await players.addplayer.callback(players, env.interaction(officer), "Kirk", "SNOW", kirk, None)
+        await players.addplayer.callback(players, env.interaction(officer), "Scotty", "SNOW", scotty, None, "no")
+        assert welcome.sent == []
+
+        # "yes": posted in the welcome channel.
+        i = env.interaction(officer)
+        await players.addplayer.callback(players, i, "Spock", "SNOW", spock, None, "yes")
+        assert len(welcome.sent) == 1 and "Spock" in welcome.sent[0][0] and "<@301>" in welcome.sent[0][0]
+        assert "Welcome message posted" in i.followup.send.call_args.args[0]
+
+        # /rewelcome re-posts for a registered player, officers/admins only.
+        i = env.interaction(officer)
+        await players.rewelcome.callback(players, i, "SNOW", kirk)
+        assert len(welcome.sent) == 2 and "Kirk" in welcome.sent[1][0]
+        assert (await env.db.recent_audit(SERVER, 1))[0]["action"] == "Welcome re-sent"
+        with pytest.raises(BotError):
+            await players.rewelcome.callback(players, env.interaction(FakeMember(env.guild, 399)), "SNOW", kirk)
+        stranger = FakeMember(env.guild, 303)  # not registered
+        with pytest.raises(BotError):
+            await players.rewelcome.callback(players, env.interaction(env.admin), "SNOW", stranger)
+        await env.db.update_guild(snow["id"], welcome_channel_id=None)  # no channel set
+        with pytest.raises(BotError):
+            await players.rewelcome.callback(players, env.interaction(env.admin), "SNOW", kirk)
+        assert len(welcome.sent) == 2
 
     run(go())

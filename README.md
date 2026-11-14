@@ -231,7 +231,8 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/officer level` | Admin | Raise to Officer+ or lower back to officer |
 | `/officer list` | Officer, Officer+, Admin | Show a guild's officers |
 | `/config auditlog`, `/config adminrole`, `/config show` | Admin | Server-wide settings |
-| `/addplayer playername guild member [extra]` | Officer, Officer+, Admin | Add an existing player with no application. Moves them if they are in another guild of the same game |
+| `/addplayer playername guild member [extra] [send_welcome]` | Officer, Officer+, Admin | Add an existing player with no application. Moves them if they are in another guild of the same game. `send_welcome` (Yes/No, default No) also posts the guild's welcome message |
+| `/rewelcome guild member` | Officer, Officer+, Admin | Post a registered player's welcome message again in the guild's welcome channel |
 | `/removeplayer guild member` | Officer of that guild, Officer+, Admin | Remove a player and their role. If they hold the guild role but were never registered, just the role is removed |
 | `/editplayer guild member new_name [extra]` | Officer, Officer+, Admin | Correct a registered in-game name |
 | `/roster guild` | Officer, Officer+, Admin | In-game name, Discord name and date added, 20 per page |
