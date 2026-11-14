@@ -236,7 +236,11 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/editplayer guild member new_name [extra]` | Officer, Officer+, Admin | Correct a registered in-game name |
 | `/roster guild` | Officer, Officer+, Admin | In-game name, Discord name and date added, 20 per page |
 | `/rostercheck guild` | Officer, Officer+, Admin | Compare role holders, roster and in-game roster now |
+| `/alt add guild playername [extra] [member]` | Player (own alts), Officer, Officer+, Admin | Register an extra character. Only possible once the main is on the guild roster. Officers/admins can use `member` for someone else. Shows the in-game check but never blocks on it |
+| `/alt remove guild playername [member]` | Player (own alts), Officer, Officer+, Admin | Remove an alt |
+| `/alt list guild [member]` | Player (own), Officer, Officer+, Admin | Show a player's main and alts. Alts also appear in `/roster`, `/whois`, `/mynames`, and are removed when the main is |
 | `/whois member` | Officer, Officer+, Admin | A member's registrations; officers see only their own guilds |
+| `/linkname guild playername [extra]` | Members who already hold that guild's role | Register your own in-game name with no application. For members who had the role before the bot was set up. One use per guild; officers correct mistakes with `/editplayer` |
 | `/mynames` | Everyone | Your own registrations and pending applications |
 
 Admin means anyone with Discord's Manage Server permission, plus the role set by

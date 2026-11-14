@@ -237,7 +237,7 @@ def test_commands_register():
             f"{g.name} {c.name}" for g in bot.tree.get_commands() for c in getattr(g, "commands", [])
         }
         top_level = {c.name for c in bot.tree.get_commands() if not hasattr(c, "commands")}
-        assert top_level == {"addplayer", "removeplayer", "editplayer", "roster", "whois", "mynames", "rostercheck"}
+        assert top_level == {"addplayer", "removeplayer", "editplayer", "roster", "whois", "mynames", "rostercheck", "linkname"}
         # Commands are global now, so each one must be barred from direct messages.
         assert all(c.guild_only for c in bot.tree.get_commands())
         expected = {
@@ -246,6 +246,7 @@ def test_commands_register():
             "guild info", "guild dailycheck", "guild list", "guild remove",
             "officer add", "officer remove", "officer level", "officer list",
             "config auditlog", "config adminrole", "config show",
+            "alt add", "alt remove", "alt list",
         }
         assert expected == found
         # Discord rejects malformed commands at sync time; to_dict catches most of that locally.
