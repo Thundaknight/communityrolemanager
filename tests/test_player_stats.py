@@ -1,0 +1,239 @@
+"""/player stats: character card for a current member of the caller's WoW: Forever guild.
+
+Battle.net is faked. The profile, professions and statistics layouts are copied from a live
+answer for a real character (2026-11-14).
+"""
+import pytest
+
+from bot import checkers
+from bot.cogs.player import PlayerStats, build_embed
+from bot.cogs.players import Players
+from bot.common import BotError
+
+from .test_phase1 import SERVER, Env, FakeMember, run
+from .test_phase2 import setup_guild
+
+LINK = "eu:frost-wardens"
+
+
+def member(name, surname, level, rank=3):
+    return {
+        "character": {"name": name, "surname": surname, "slug": f"{name}-{surname}".lower(), "id": 1, "level": level},
+        "rank": rank,
+    }
+
+
+ROSTER = {
+    "guild": {"name": "Frost Wardens", "id": 42},
+    "members": [
+        member("Thunder", "Starlord", 60, 0),
+        member("Jaina", "Proudmoore", 44),
+        member("Thunder", "Bluff", 12),          # in game, never registered with the bot
+        member("Newbie", "Low", 5),               # below level 10
+        member("Ghost", "Profile", 30),           # roster says 30 but Battle.net has no profile
+    ],
+}
+
+
+def profile(name, surname, level, race="Undead", faction="Horde"):
+    return {
+        "name": name, "surname": surname, "level": level,
+        "race": {"name": race, "id": 5}, "faction": {"type": faction.upper(), "name": faction},
+        "character_class": {"name": "Priest", "id": 5},
+    }
+
+
+STATS = {
+    "categories": [
+        {"name": "Kills", "statistics": [{"id": 1, "name": "Total kills", "quantity": 2345.0},
+                                          {"id": 2, "name": "Total kills that grant experience or honor", "quantity": 2203.0}],
+         "sub_categories": [
+             {"name": "Honorable Kills", "statistics": [{"id": 3, "name": "Total Honorable Kills", "quantity": 158.0}]},
+             {"name": "Creatures", "statistics": [{"id": 4, "name": "Creatures killed", "quantity": 2178.0}]},
+         ]},
+    ]
+}
+PROFS = {"primaries": [
+    {"profession": {"name": "Tailoring", "id": 197}, "tiers": [{"skill_points": 108, "max_skill_points": 150}]},
+    {"profession": {"name": "Enchanting", "id": 333}, "tiers": [{"skill_points": 134, "max_skill_points": 150}]},
+], "secondaries": []}
+MEDIA = {"assets": [{"key": "main-raw", "value": "https://x/main.png"}, {"key": "avatar", "value": "https://x/avatar.png"}]}
+
+
+class FakeBattleNet:
+    def __init__(self):
+        self.calls = []
+
+    async def get(self, region, path):
+        self.calls.append(path)
+        if path == "/data/wow/guild/frost-wardens/roster":
+            return 200, ROSTER
+        parts = path.split("/")  # '', profile, wow, character, slug[, rest...]
+        slug, rest = parts[4], "/".join(parts[5:])
+        if slug == "ghost-profile":
+            return 404, {"code": 404}
+        first, _, surname = slug.partition("-")
+        lvl = {"thunder-starlord": 60, "jaina-proudmoore": 44, "thunder-bluff": 12, "newbie-low": 5}.get(slug)
+        if lvl is None:
+            return 404, {"code": 404}
+        if rest == "":
+            return 200, profile(first.title(), surname.title(), lvl)
+        if rest == "professions":
+            return 200, PROFS
+        if rest == "achievements/statistics":
+            return 200, STATS
+        if rest == "pvp-summary":
+            return 200, {"honorable_kills": 158, "pvp_rank": 6 if slug == "jaina-proudmoore" else 0}
+        if rest == "character-media":
+            return 200, MEDIA
+        return 404, {}
+
+
+@pytest.fixture(autouse=True)
+def bnet(monkeypatch):
+    fake = FakeBattleNet()
+    checkers.clear_cache()
+    monkeypatch.setattr(checkers.CHECKERS["wowforever"], "_client", fake)
+    yield fake
+    checkers.clear_cache()
+
+
+async def world():
+    env = await Env().start()
+    await env.db.add_game(SERVER, "WoW Forever", "wowforever")
+    row = await setup_guild(env, "Wardens", game="WoW Forever")
+    await env.db.update_guild(row["id"], ingame_link=LINK)
+    row = await env.db.get_guild(SERVER, "Wardens")
+    players = Players(env.bot)
+    users = {}
+    for uid, (first, surname) in {300: ("Thunder", "Starlord"), 301: ("Jaina", "Proudmoore"), 302: ("Ghost", "Profile")}.items():
+        users[uid] = FakeMember(env.guild, uid)
+        await players.addplayer.callback(players, env.interaction(env.admin), first, "Wardens", users[uid], surname)
+    return env, row, users
+
+
+def card_text(interaction):
+    embed = interaction.followup.send.call_args.kwargs["embed"]
+    fields = {f.name: f.value for f in embed.fields}
+    return embed, fields
+
+
+def test_main_character_card_and_layout():
+    async def go():
+        env, row, users = await world()
+        cog = PlayerStats(env.bot)
+        i = env.interaction(users[301])
+        # Asking about another Discord member shows their main; no guild is named anywhere.
+        await cog.stats.callback(cog, i, users[300], None)
+        embed, f = card_text(i)
+        assert embed.title == "🛡️ Thunder Starlord"
+        assert "Frost Wardens" in embed.description
+        assert f["⭐ Level"] == "60" and f["🧬 Race"] == "Undead" and f["🎓 Class"] == "Priest"
+        assert embed.description.startswith("🔴 Horde · **Frost Wardens**")
+        assert f["📚 Primary Professions"] == "🛠️ Tailoring: 108/150\n🛠️ Enchanting: 134/150"
+        assert f["📊 Kills"] == "🎖️ PvP Rank: Civilian\n⚔️ Honorable Kills: 158\n💀 Total Kills: 2,345\n🐺 Creature Kills: 2,178"
+        assert embed.thumbnail.url == "https://x/avatar.png"
+        assert i.followup.send.call_args.kwargs["ephemeral"] is True
+
+        # No arguments: yourself.
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, None)
+        assert card_text(i)[0].title == "🛡️ Thunder Starlord"
+
+    run(go())
+
+
+def test_search_by_name_alt_and_unregistered_roster_member():
+    async def go():
+        env, row, users = await world()
+        cog = PlayerStats(env.bot)
+
+        # Exact in-game name of a registered main.
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, "jaina proudmoore")
+        embed, f = card_text(i)
+        assert embed.title == "🛡️ Jaina Proudmoore"
+        assert "🎖️ PvP Rank: Stone Guard (rank 6)" in f["📊 Kills"]
+
+        # Part of a name works when only one player matches.
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, "Jaina")
+        assert card_text(i)[0].title == "🛡️ Jaina Proudmoore"
+
+        # In the in-game guild but never registered with the bot: still shown.
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, "Thunder Bluff")
+        embed, f = card_text(i)
+        assert embed.title == "🛡️ Thunder Bluff" and f["⭐ Level"] == "12"
+
+        # An alt resolves to its own character and says whose alt it is.
+        await env.db.add_alt(SERVER, row["id"], 301, "Thunder Bluff", {}, 301)
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, "Thunder Bluff")
+        embed, _ = card_text(i)
+        assert embed.title == "🛡️ Thunder Bluff" and "Alt of <@301>" in embed.description
+
+    run(go())
+
+
+def test_errors():
+    async def go():
+        env, row, users = await world()
+        cog = PlayerStats(env.bot)
+
+        async def fails(user, member_arg, name, match):
+            i = env.interaction(user)
+            with pytest.raises(BotError, match=match):
+                await cog.stats.callback(cog, i, member_arg, name)
+            return i
+
+        # Not in a WoW guild at all.
+        outsider = FakeMember(env.guild, 399)
+        await fails(outsider, None, "Thunder Starlord", "members of a WoW: Forever guild")
+        # Both options given.
+        await fails(users[300], users[301], "x", "not both")
+        # Nobody by that name, in the bot or in the in-game guild.
+        await fails(users[300], None, "Arthas Menethil", "No current member of your guild matches")
+        # A Discord member with no registration.
+        await fails(users[300], outsider, None, "isn't registered")
+        # More than one match.
+        await fails(users[300], None, "o", "More than one player matches")
+        # Registered with the bot but no longer on the in-game roster.
+        # Below level 10.
+        await fails(users[300], None, "Newbie Low", "level 5")
+        # On the roster but Battle.net has no profile.
+        await fails(users[300], users[302], None, "No stats for \\*\\*Ghost Profile\\*\\*")
+
+    run(go())
+
+
+def test_registered_but_left_the_game():
+    async def go():
+        env, row, users = await world()
+        gone = FakeMember(env.guild, 303)
+        players = Players(env.bot)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Arthas", "Wardens", gone, "Menethil")
+        cog = PlayerStats(env.bot)
+        i = env.interaction(users[300])
+        with pytest.raises(BotError, match="isn't a current member of \\*\\*Wardens\\*\\* in game"):
+            await cog.stats.callback(cog, i, gone, None)
+
+    run(go())
+
+
+def test_rank_titles():
+    from bot.checkers.wowforever import rank_title
+
+    assert rank_title(0, "Horde") == "Civilian" and rank_title(0, "Alliance") == "Civilian"
+    assert rank_title(6, "Alliance") == "Knight (rank 6)"
+    assert rank_title(14, "Horde") == "High Warlord (rank 14)"
+    assert rank_title(15, "Horde") == "Rank 15" and rank_title(None, "Horde") == "unknown"
+
+
+def test_embed_handles_missing_numbers():
+    from bot.checkers.wowforever import CharacterCard
+
+    embed = build_embed(CharacterCard(name="Lone Wolf", level=20, race="Orc", faction="Horde"), "Wardens", "us")
+    f = {x.name: x.value for x in embed.fields}
+    assert f["📚 Primary Professions"] == "🛠️ None learned yet"
+    assert "Honorable Kills: unknown" in f["📊 Kills"]

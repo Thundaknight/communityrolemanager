@@ -23,6 +23,7 @@ EXTENSIONS = (
     "bot.cogs.applications",
     "bot.cogs.players",
     "bot.cogs.alts",
+    "bot.cogs.player",
     "bot.cogs.rostercheck",
 )
 

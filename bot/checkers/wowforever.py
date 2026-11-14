@@ -23,7 +23,9 @@ from __future__ import annotations
 import base64
 import os
 import re
+import asyncio
 import time
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import aiohttp
@@ -52,6 +54,92 @@ def _name(value: Any) -> str:
         value = value.get("name") or value.get("en_US") or value.get("en_GB") or next(iter(value.values()), "")
         return _name(value) if isinstance(value, dict) else str(value)
     return str(value or "")
+
+
+MIN_PROFILE_LEVEL = 10
+
+
+class CharacterUnavailable(CheckError):
+    """The character can't be shown: under level 10, not logged out since, or not in the API."""
+
+
+@dataclass
+class CharacterCard:
+    name: str
+    level: int
+    race: str
+    faction: str
+    class_name: str = "Unknown"
+    professions: list[tuple[str, Optional[int], Optional[int]]] = field(default_factory=list)
+    honorable_kills: Optional[int] = None
+    total_kills: Optional[int] = None
+    creature_kills: Optional[int] = None
+    pvp_rank: Optional[int] = None
+    avatar: Optional[str] = None
+
+
+def _walk_statistics(categories: Any):
+    for cat in categories or []:
+        if not isinstance(cat, dict):
+            continue
+        for stat in cat.get("statistics") or []:
+            if isinstance(stat, dict):
+                yield stat
+        yield from _walk_statistics(cat.get("sub_categories"))
+
+
+def find_statistic(data: Any, name: str) -> Optional[int]:
+    """The value of the achievement statistic called exactly `name` (case-insensitive)."""
+    if not isinstance(data, dict):
+        return None
+    wanted = name.casefold()
+    for stat in _walk_statistics(data.get("categories")):
+        if _name(stat.get("name")).casefold() == wanted and isinstance(stat.get("quantity"), (int, float)):
+            return int(stat["quantity"])
+    return None
+
+
+def parse_professions(data: Any) -> list[tuple[str, Optional[int], Optional[int]]]:
+    """Primary professions as (name, skill, max skill). Forever has one tier per profession."""
+    out: list[tuple[str, Optional[int], Optional[int]]] = []
+    if not isinstance(data, dict):
+        return out
+    for prof in data.get("primaries") or []:
+        if not isinstance(prof, dict):
+            continue
+        pname = _name(prof.get("profession"))
+        if not pname:
+            continue
+        tiers = [t for t in prof.get("tiers") or [] if isinstance(t, dict)]
+        skill = maxed = None
+        if tiers:
+            best = max(tiers, key=lambda t: t.get("skill_points") or 0)
+            skill, maxed = best.get("skill_points"), best.get("max_skill_points")
+        out.append((pname, skill if isinstance(skill, int) else None, maxed if isinstance(maxed, int) else None))
+    return out
+
+
+# Classic honor ranks. The API's `pvp_rank` is 0 for no rank, then 1 to 14. Only 0 has been seen
+# live so far; the numbering above that is assumed to follow the classic ladder.
+RANKS = {
+    "alliance": ["Private", "Corporal", "Sergeant", "Master Sergeant", "Sergeant Major", "Knight",
+                 "Knight-Lieutenant", "Knight-Captain", "Knight-Champion", "Lieutenant Commander",
+                 "Commander", "Marshal", "Field Marshal", "Grand Marshal"],
+    "horde": ["Scout", "Grunt", "Sergeant", "Senior Sergeant", "First Sergeant", "Stone Guard",
+              "Blood Guard", "Legionnaire", "Centurion", "Champion", "Lieutenant General",
+              "General", "Warlord", "High Warlord"],
+}
+
+
+def rank_title(rank: Optional[int], faction: str) -> str:
+    if rank is None:
+        return "unknown"
+    if rank <= 0:
+        return "Civilian"
+    ladder = RANKS.get(faction.casefold())
+    if ladder and rank <= len(ladder):
+        return f"{ladder[rank - 1]} (rank {rank})"
+    return f"Rank {rank}"
 
 
 class BattleNet:
@@ -194,6 +282,67 @@ class WowForeverChecker(Checker):
             if normalize_name(entry.name) == wanted or (entry.key and entry.key.casefold() == as_slug):
                 return entry
         return None
+
+    async def character_card(self, link: str, entry: RosterEntry) -> CharacterCard:
+        """Profile, professions and kill statistics for one roster member."""
+        match = _LINK.match(link or "")
+        if not match:
+            raise CheckError("this guild's link is not in the form region:guild-name. Run /guild link again.")
+        region = match[1]
+        slug = entry.key or re.sub(r"\s+", "-", normalize_name(entry.name))
+        base = f"/profile/wow/character/{slug}"
+        got = await asyncio.gather(
+            self._client.get(region, base),
+            self._client.get(region, base + "/professions"),
+            self._client.get(region, base + "/achievements/statistics"),
+            self._client.get(region, base + "/character-media"),
+            self._client.get(region, base + "/pvp-summary"),
+            return_exceptions=True,
+        )
+        if isinstance(got[0], Exception):
+            raise got[0]
+        status, profile = got[0]
+        if status == 404:
+            raise CharacterUnavailable(
+                "Battle.net has no profile for that character yet. Characters only show up from level 10 "
+                "and after logging out once"
+            )
+        if status == 429:
+            raise CheckError("Battle.net says too many requests were made; try again in a minute")
+        if status in (401, 403):
+            raise CheckError("Battle.net refused the request (check the client ID and secret)")
+        if status != 200 or not isinstance(profile, dict):
+            raise CheckError(f"Battle.net answered HTTP {status}")
+        level = profile.get("level")
+        if not isinstance(level, int):
+            raise CheckError("Battle.net's character profile had no level. Fields received: " + ", ".join(sorted(profile)[:12]))
+        if level < MIN_PROFILE_LEVEL:
+            raise CharacterUnavailable(f"that character is level {level}; stats are only shown from level {MIN_PROFILE_LEVEL}")
+
+        def body(i: int) -> Any:
+            r = got[i]
+            return r[1] if not isinstance(r, Exception) and r[0] == 200 else None
+
+        stats = body(2)
+        avatar = None
+        media = body(3)
+        if isinstance(media, dict):
+            avatar = next((a.get("value") for a in media.get("assets") or [] if isinstance(a, dict) and a.get("key") == "avatar"), None)
+        pvp = body(4)
+        pvp_rank = pvp.get("pvp_rank") if isinstance(pvp, dict) else None
+        return CharacterCard(
+            name=full_name(_name(profile.get("name")), _name(profile.get("surname"))) or entry.name,
+            level=level,
+            race=_name(profile.get("race")) or "Unknown",
+            faction=_name(profile.get("faction")) or "Unknown",
+            class_name=_name(profile.get("character_class")) or "Unknown",
+            professions=parse_professions(body(1)),
+            honorable_kills=find_statistic(stats, "Total Honorable Kills"),
+            total_kills=find_statistic(stats, "Total kills"),
+            creature_kills=find_statistic(stats, "Creatures killed"),
+            pvp_rank=pvp_rank if isinstance(pvp_rank, int) else None,
+            avatar=avatar,
+        )
 
 
 register(WowForeverChecker())

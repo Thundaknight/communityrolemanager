@@ -1,0 +1,192 @@
+"""/player stats: a character card for a current member of the caller's WoW: Forever guild.
+
+Only people registered in a WoW: Forever guild can use it, and it only looks inside those guilds.
+The guild never has to be named: it comes from the caller's own registration. A Discord member
+resolves to their main character; an in-game name can be a main, an alt, or someone who is in
+the in-game guild without being registered with the bot. Everything shown comes from Battle.net,
+and a character has to be on the in-game roster right now and level 10 or higher.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Optional
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from ..checkers import CheckError, get_checker, get_roster, normalize_name
+from ..checkers.wowforever import CharacterCard, CharacterUnavailable, MIN_PROFILE_LEVEL, rank_title
+from ..common import BotError
+
+log = logging.getLogger("rolebot")
+
+MAX_LISTED = 5
+HORDE_RED = discord.Colour.from_rgb(179, 27, 27)
+ALLIANCE_BLUE = discord.Colour.from_rgb(36, 99, 190)
+
+
+async def wow_guilds_of(bot, interaction: discord.Interaction) -> list:
+    """The caller's registered guilds that use the WoW: Forever check and have an in-game link."""
+    rows = []
+    for m in await bot.db.memberships_of_user(interaction.guild_id, interaction.user.id):
+        guild = await bot.db.get_guild_by_id(m["guild_id"])
+        game = await bot.db.get_game_by_id(guild["game_id"])
+        if game["checker"] == "wowforever" and guild["ingame_link"]:
+            rows.append(guild)
+    return rows
+
+
+def number(value: Optional[int]) -> str:
+    return "unknown" if value is None else f"{value:,}"
+
+
+def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "") -> discord.Embed:
+    horde = card.faction.casefold() == "horde"
+    alliance = card.faction.casefold() == "alliance"
+    flag = "🔴" if horde else "🔵" if alliance else "🏳️"
+    embed = discord.Embed(
+        title=f"🛡️ {discord.utils.escape_markdown(card.name)}",
+        description=f"{flag} {card.faction} · **{discord.utils.escape_markdown(guild_name)}**{note}",
+        colour=HORDE_RED if horde else ALLIANCE_BLUE if alliance else discord.Colour.blurple(),
+    )
+    embed.add_field(name="⭐ Level", value=str(card.level), inline=True)
+    embed.add_field(name="🧬 Race", value=card.race, inline=True)
+    embed.add_field(name="🎓 Class", value=card.class_name, inline=True)
+    if card.professions:
+        lines = [
+            f"🛠️ {name}: {skill}/{top}" if skill is not None and top else f"🛠️ {name}"
+            for name, skill, top in card.professions
+        ]
+    else:
+        lines = ["🛠️ None learned yet"]
+    embed.add_field(name="📚 Primary Professions", value="\n".join(lines), inline=False)
+    embed.add_field(
+        name="📊 Kills",
+        value=(
+            f"🎖️ PvP Rank: {rank_title(card.pvp_rank, card.faction)}\n"
+            f"⚔️ Honorable Kills: {number(card.honorable_kills)}\n"
+            f"💀 Total Kills: {number(card.total_kills)}\n"
+            f"🐺 Creature Kills: {number(card.creature_kills)}"
+        ),
+        inline=False,
+    )
+    if card.avatar:
+        embed.set_thumbnail(url=card.avatar)
+    embed.set_footer(text=f"WoW: Forever · {region.upper()}")
+    return embed
+
+
+@app_commands.guild_only()
+class PlayerStats(commands.GroupCog, group_name="player", group_description="Look up players in your guild"):
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def _candidates(self, interaction, guilds, member, ingame_name):
+        """(guild row, registered name, alt of user id or None) for who was asked about."""
+        db = self.bot.db
+        by_id = {g["id"]: g for g in guilds}
+        if member is not None or ingame_name is None:
+            target = member or interaction.user
+            for g in guilds:
+                row = await db.get_member(g["id"], target.id)
+                if row is not None:
+                    return [(g, row["ingame_name"], None)]
+            who = "You aren't" if target.id == interaction.user.id else f"{target.mention} isn't"
+            raise BotError(f"{who} registered in your WoW: Forever guild, so there's no main character to show.")
+
+        wanted = normalize_name(ingame_name)
+        found: list[tuple] = []
+        for m in await db.search_members(interaction.guild_id, ingame_name):
+            if m["guild_id"] in by_id:
+                found.append((by_id[m["guild_id"]], m["ingame_name"], None))
+        for a in await db.search_alts(interaction.guild_id, ingame_name):
+            if a["guild_id"] in by_id:
+                found.append((by_id[a["guild_id"]], a["ingame_name"], a["user_id"]))
+        exact = [c for c in found if normalize_name(c[1]) == wanted]
+        return exact or found
+
+    async def _roster_matches(self, guilds, ingame_name):
+        """Players in the in-game guild who were never registered with the bot."""
+        wanted = normalize_name(ingame_name)
+        exact, partial = [], []
+        for g in guilds:
+            checker = get_checker("wowforever")
+            roster = await get_roster(checker, g["ingame_link"])
+            for e in roster.entries:
+                n = normalize_name(e.name)
+                if n == wanted:
+                    exact.append((g, e.name, None))
+                elif wanted in n:
+                    partial.append((g, e.name, None))
+        return exact or partial
+
+    @app_commands.command(name="stats", description="Show a guild member's WoW: Forever character card")
+    @app_commands.describe(
+        member="A Discord member (shows their main character)",
+        ingame_name="Or an in-game name (main or alt). Leave both empty to see yourself",
+    )
+    async def stats(
+        self,
+        interaction: discord.Interaction,
+        member: Optional[discord.Member] = None,
+        ingame_name: Optional[app_commands.Range[str, 1, 64]] = None,
+    ):
+        bot = self.bot
+        if member is not None and ingame_name is not None:
+            raise BotError("Give either a `member` or an `ingame_name`, not both.")
+        guilds = await wow_guilds_of(bot, interaction)
+        if not guilds:
+            raise BotError(
+                "`/player stats` is for members of a WoW: Forever guild. Join one with its Join button, "
+                "or use `/linkname` if you already have its role."
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        checker = get_checker("wowforever")
+
+        candidates = await self._candidates(interaction, guilds, member, ingame_name)
+        try:
+            if not candidates and ingame_name is not None:
+                candidates = await self._roster_matches(guilds, ingame_name)
+        except CheckError as exc:
+            raise BotError(f"Couldn't check the in-game roster: {exc}")
+        if not candidates:
+            shown = discord.utils.escape_markdown(ingame_name)
+            raise BotError(f"No current member of your guild matches **{shown}**.")
+        if len(candidates) > 1:
+            names = ", ".join(f"**{discord.utils.escape_markdown(c[1])}**" for c in candidates[:MAX_LISTED])
+            more = f" and {len(candidates) - MAX_LISTED} more" if len(candidates) > MAX_LISTED else ""
+            raise BotError(f"More than one player matches: {names}{more}. Type the full name.")
+        guild, name, alt_of = candidates[0]
+
+        try:
+            roster = await get_roster(checker, guild["ingame_link"])
+            entry = await checker.find(roster, name, {})
+            if entry is None:
+                raise BotError(
+                    f"**{discord.utils.escape_markdown(name)}** isn't a current member of **{guild['name']}** "
+                    "in game, so no stats are shown."
+                )
+            if entry.level is not None and entry.level < MIN_PROFILE_LEVEL:
+                raise BotError(
+                    f"**{discord.utils.escape_markdown(name)}** is level {entry.level}. Stats are only shown "
+                    f"from level {MIN_PROFILE_LEVEL}."
+                )
+            card = await checker.character_card(guild["ingame_link"], entry)
+        except CharacterUnavailable as exc:
+            raise BotError(f"No stats for **{discord.utils.escape_markdown(name)}**: {exc}.")
+        except CheckError as exc:
+            raise BotError(f"Couldn't get that character from Battle.net: {exc}")
+
+        note = f"\nAlt of <@{alt_of}>" if alt_of else ""
+        region = guild["ingame_link"].split(":", 1)[0]
+        await interaction.followup.send(
+            embed=build_embed(card, roster.label.rsplit(" [", 1)[0], region, note),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+async def setup(bot):
+    await bot.add_cog(PlayerStats(bot))
