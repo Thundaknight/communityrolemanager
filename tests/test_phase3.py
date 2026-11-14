@@ -203,7 +203,7 @@ def test_leaving_the_server_cleans_up():
     run(go())
 
 
-def test_whois_search_by_ingame_name():
+def test_whois_search_by_ingame_name_and_alts():
     async def go():
         env = await Env().start()
         snow = await setup_guild(env)
@@ -213,19 +213,28 @@ def test_whois_search_by_ingame_name():
         kirk, luke = FakeMember(env.guild, 300), FakeMember(env.guild, 302)
         await players.addplayer.callback(players, env.interaction(env.admin), "StarKirk", "SNOW", kirk, None)
         await players.addplayer.callback(players, env.interaction(env.admin), "StarLuke", "Rebels", luke, None)
+        await env.db.add_alt(SERVER, snow["id"], kirk.id, "StarAlt", {}, env.admin.id)
 
         i = env.interaction(env.admin)  # admins search every guild
         await players.whois.callback(players, i, None, "star")
-        assert "StarKirk" in said(i) and "StarLuke" in said(i)
+        assert "StarKirk" in said(i) and "StarLuke" in said(i) and "StarAlt" in said(i)
         i = env.interaction(snow_officer)  # a SNOW officer only sees SNOW
         await players.whois.callback(players, i, None, "STAR")
         assert "StarKirk" in said(i) and "StarLuke" not in said(i)
         i = env.interaction(kirk)  # a plain SNOW member sees SNOW too
         await players.whois.callback(players, i, None, "star")
         assert "StarKirk" in said(i) and "StarLuke" not in said(i)
+        # An alt is listed and labelled, whether found by member or by name.
         i = env.interaction(env.admin)
-        await players.whois.callback(players, i, None, "zzz")
+        await players.whois.callback(players, i, kirk, None)
+        assert "StarKirk" in said(i) and "StarAlt" in said(i)
+        assert said(i).count("(alt)") == 1
+        i = env.interaction(env.admin)
+        await players.whois.callback(players, i, None, "altx")
         assert "No registered player" in said(i)
+        i = env.interaction(env.admin)
+        await players.whois.callback(players, i, None, "StarAlt")
+        assert "StarAlt" in said(i) and "(alt)" in said(i) and "StarKirk" not in said(i)
         with pytest.raises(BotError):  # needs exactly one of member / ingame_name
             await players.whois.callback(players, env.interaction(env.admin), None, None)
 
