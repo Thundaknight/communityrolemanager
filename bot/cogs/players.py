@@ -274,28 +274,59 @@ class Players(commands.Cog):
 
     # ---- /whois -----------------------------------------------------------
     @app_commands.guild_only()
-    @app_commands.command(name="whois", description="Show a member's registered in-game names")
-    async def whois(self, interaction: discord.Interaction, member: discord.User):
+    @app_commands.command(name="whois", description="Look up a member, or search by in-game name")
+    @app_commands.describe(
+        member="The Discord member to look up",
+        ingame_name="Or part of an in-game name to search for",
+    )
+    async def whois(
+        self,
+        interaction: discord.Interaction,
+        member: Optional[discord.User] = None,
+        ingame_name: Optional[app_commands.Range[str, 1, 64]] = None,
+    ):
         bot = self.bot
-        entries = await bot.db.memberships_of_user(interaction.guild_id, member.id)
-        if not await is_admin(bot, interaction.user):
-            mine = {
-                g["id"]
-                for g in await bot.db.list_guilds(interaction.guild_id)
-                if await officer_level(bot, interaction.user, g) is not None
-            }
-            if not mine:
-                raise BotError("Only officers and admins can use this. Try `/mynames` for your own registrations.")
-            entries = [e for e in entries if e["guild_id"] in mine]  # officers see their own guilds only
-        if not entries:
-            text = f"{member.mention} has no registrations in the guilds you can see."
+        if (member is None) == (ingame_name is None):
+            raise BotError("Give either a `member` or an `ingame_name` to search for (not both).")
+        user = interaction.user
+        if await is_admin(bot, user):
+            visible = None  # admins see every guild
         else:
-            text = f"Registrations for {member.mention}:\n" + "\n".join(
-                f"- **{e['guild_name']}** ({e['game_name']}): "
-                f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}"
-                for e in entries
-            )
-        await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            visible = set()
+            for g in await bot.db.list_guilds(interaction.guild_id):
+                held = {r.id for r in getattr(user, "roles", [])}
+                if (
+                    await officer_level(bot, user, g) is not None
+                    or g["member_role_id"] in held
+                    or await bot.db.get_member(g["id"], user.id) is not None
+                ):
+                    visible.add(g["id"])
+            if not visible:
+                raise BotError("You can only look people up in guilds you belong to. Try `/mynames` for your own registrations.")
+        if member is not None:
+            entries = await bot.db.memberships_of_user(interaction.guild_id, member.id)
+            empty = f"{member.mention} has no registrations in the guilds you can see."
+            head = f"Registrations for {member.mention}:"
+        else:
+            entries = await bot.db.search_members(interaction.guild_id, ingame_name)
+            empty = f"No registered player matches **{discord.utils.escape_markdown(ingame_name)}** in the guilds you can see."
+            head = f"Players matching **{discord.utils.escape_markdown(ingame_name)}**:"
+        if visible is not None:
+            entries = [e for e in entries if e["guild_id"] in visible]
+        if not entries:
+            text = empty
+        else:
+            shown = entries[:25]
+            lines = []
+            for e in shown:
+                who = f"<@{e['user_id']}> · " if member is None else ""
+                lines.append(
+                    f"- {who}**{e['guild_name']}** ({e['game_name']}): "
+                    f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}"
+                )
+            more = f"\n…and {len(entries) - len(shown)} more. Narrow the search." if len(entries) > len(shown) else ""
+            text = head + "\n" + "\n".join(lines) + more
+        await interaction.response.send_message(text[:1990], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     # ---- /linkname -------------------------------------------------------
     @app_commands.guild_only()

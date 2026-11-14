@@ -201,3 +201,32 @@ def test_leaving_the_server_cleans_up():
         assert await env.db.get_member(snow["id"], 301) is None
 
     run(go())
+
+
+def test_whois_search_by_ingame_name():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env)
+        await setup_guild(env, "Rebels", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        players = Players(env.bot)
+        snow_officer = await officer_of(env, snow)
+        kirk, luke = FakeMember(env.guild, 300), FakeMember(env.guild, 302)
+        await players.addplayer.callback(players, env.interaction(env.admin), "StarKirk", "SNOW", kirk, None)
+        await players.addplayer.callback(players, env.interaction(env.admin), "StarLuke", "Rebels", luke, None)
+
+        i = env.interaction(env.admin)  # admins search every guild
+        await players.whois.callback(players, i, None, "star")
+        assert "StarKirk" in said(i) and "StarLuke" in said(i)
+        i = env.interaction(snow_officer)  # a SNOW officer only sees SNOW
+        await players.whois.callback(players, i, None, "STAR")
+        assert "StarKirk" in said(i) and "StarLuke" not in said(i)
+        i = env.interaction(kirk)  # a plain SNOW member sees SNOW too
+        await players.whois.callback(players, i, None, "star")
+        assert "StarKirk" in said(i) and "StarLuke" not in said(i)
+        i = env.interaction(env.admin)
+        await players.whois.callback(players, i, None, "zzz")
+        assert "No registered player" in said(i)
+        with pytest.raises(BotError):  # needs exactly one of member / ingame_name
+            await players.whois.callback(players, env.interaction(env.admin), None, None)
+
+    run(go())

@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 5
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -174,23 +174,7 @@ _SCHEMA_V4 = "ALTER TABLE guilds ADD COLUMN daily_check_enabled INTEGER NOT NULL
 # v5: remember the 48-hour reminder message so it can be deleted with its application.
 _SCHEMA_V5 = "ALTER TABLE applications ADD COLUMN reminder_message_id INTEGER;"
 
-# v6: alts. A player (members row = their main) can register extra characters in the same guild.
-_SCHEMA_V6 = """
-CREATE TABLE alts (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    server_id   INTEGER NOT NULL,
-    guild_id    INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
-    user_id     INTEGER NOT NULL,
-    ingame_name TEXT    NOT NULL COLLATE NOCASE,
-    extra       TEXT    NOT NULL DEFAULT '{}',
-    added_by    INTEGER,
-    added_at    TEXT    NOT NULL,
-    UNIQUE (guild_id, ingame_name)
-);
-CREATE INDEX idx_alts_user ON alts (guild_id, user_id);
-"""
-
-MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5, 6: _SCHEMA_V6}
+MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -442,43 +426,7 @@ class Database:
         )
 
     async def remove_member(self, guild_id: int, user_id: int) -> int:
-        # Alts hang off the main's registration, so they go with it.
-        await self._count("DELETE FROM alts WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
         return await self._count("DELETE FROM members WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
-
-    # ---- alts ---------------------------------------------------------------
-    async def add_alt(
-        self, server_id: int, guild_id: int, user_id: int, ingame_name: str, extra: dict[str, Any], added_by: Optional[int]
-    ) -> None:
-        await self._run(
-            "INSERT INTO alts (server_id, guild_id, user_id, ingame_name, extra, added_by, added_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (server_id, guild_id, user_id, ingame_name, json.dumps(extra), added_by, now()),
-        )
-
-    async def get_alt(self, guild_id: int, ingame_name: str) -> Optional[aiosqlite.Row]:
-        """An alt by in-game name (names are unique within a guild, ignoring case)."""
-        return await self._one("SELECT * FROM alts WHERE guild_id = ? AND ingame_name = ?", (guild_id, ingame_name))
-
-    async def alts_of_member(self, guild_id: int, user_id: int) -> list[aiosqlite.Row]:
-        return await self._all(
-            "SELECT * FROM alts WHERE guild_id = ? AND user_id = ? ORDER BY ingame_name", (guild_id, user_id)
-        )
-
-    async def list_alts(self, guild_id: int) -> list[aiosqlite.Row]:
-        return await self._all("SELECT * FROM alts WHERE guild_id = ? ORDER BY ingame_name", (guild_id,))
-
-    async def remove_alt(self, guild_id: int, ingame_name: str) -> int:
-        return await self._count("DELETE FROM alts WHERE guild_id = ? AND ingame_name = ?", (guild_id, ingame_name))
-
-    async def alts_of_user(self, server_id: int, user_id: int) -> list[aiosqlite.Row]:
-        """Every alt a user has on a server, with guild and game names."""
-        return await self._all(
-            "SELECT a.*, gu.name AS guild_name, ga.name AS game_name FROM alts a "
-            "JOIN guilds gu ON gu.id = a.guild_id JOIN games ga ON ga.id = gu.game_id "
-            "WHERE a.server_id = ? AND a.user_id = ? ORDER BY ga.name, gu.name, a.ingame_name",
-            (server_id, user_id),
-        )
 
     async def memberships_in_game(self, game_id: int, user_id: int) -> list[aiosqlite.Row]:
         """Every guild of one game the user is registered in (used for the one-guild-per-game rule)."""
@@ -507,6 +455,17 @@ class Database:
             "JOIN games ga ON ga.id = gu.game_id WHERE m.server_id = ? AND m.user_id = ? "
             "ORDER BY ga.name, gu.name",
             (server_id, user_id),
+        )
+
+    async def search_members(self, server_id: int, text: str) -> list[aiosqlite.Row]:
+        """Roster entries whose in-game name contains `text` (case-insensitive), with guild and game."""
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return await self._all(
+            "SELECT m.*, gu.name AS guild_name, gu.member_role_id, gu.officer_channel_id, "
+            "ga.name AS game_name FROM members m JOIN guilds gu ON gu.id = m.guild_id "
+            "JOIN games ga ON ga.id = gu.game_id WHERE m.server_id = ? AND m.ingame_name LIKE ? ESCAPE '\\' "
+            "ORDER BY ga.name, gu.name, m.ingame_name COLLATE NOCASE",
+            (server_id, like),
         )
 
     async def officer_posts_of_user(self, server_id: int, user_id: int) -> list[aiosqlite.Row]:
