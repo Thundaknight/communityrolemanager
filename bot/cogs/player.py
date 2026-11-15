@@ -17,7 +17,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
-from ..checkers.wowforever import CharacterCard, CharacterUnavailable, MIN_PROFILE_LEVEL, rank_title
+from ..checkers.wowforever import CharacterCard, CharacterUnavailable, MIN_PROFILE_LEVEL, armory_url, rank_title
 from ..common import BotError
 
 log = logging.getLogger("rolebot")
@@ -72,6 +72,9 @@ def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "
         ),
         inline=False,
     )
+    if card.slug:
+        url = armory_url(region, card.ruleset, card.name)
+        embed.add_field(name="🔗 Armory", value=f"[View {card.name} on the Armory]({url})", inline=False)
     if card.avatar:
         embed.set_thumbnail(url=card.avatar)
     embed.set_footer(text=f"WoW: Forever · {region.upper()}")

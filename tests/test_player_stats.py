@@ -136,6 +136,9 @@ def test_main_character_card_and_layout():
         assert f["📚 Primary Professions"] == "🛠️ Tailoring: 108/150\n🛠️ Enchanting: 134/150"
         assert f["📊 Kills"] == "🎖️ PvP Rank: Civilian\n⚔️ Honorable Kills: 158\n💀 Total Kills: 2,345\n🐺 Creature Kills: 2,178"
         assert embed.thumbnail.url == "https://x/avatar.png"
+        # The armory link is the last thing on the card.
+        assert embed.fields[-1].name == "🔗 Armory"
+        assert "(https://armorywowforever.com/c/forever/eu/normal/Thunder-Starlord)" in embed.fields[-1].value
         # Posted for everyone to see.
         assert not i.followup.send.call_args.kwargs.get("ephemeral")
         i.response.defer.assert_awaited_with(thinking=True)
@@ -233,6 +236,13 @@ def test_registered_but_left_the_game():
         assert "isn't a current member of **Wardens** in game" in i.followup.send.call_args.args[0]
 
     run(go())
+
+
+def test_armory_url():
+    from bot.checkers.wowforever import armory_url
+
+    assert armory_url("us", "Normal", "Crysania Storm") == "https://armorywowforever.com/c/forever/us/normal/Crysania-Storm"
+    assert armory_url("eu", "", "Jaina  Proudmoore") == "https://armorywowforever.com/c/forever/eu/normal/Jaina-Proudmoore"
 
 
 def test_rank_titles():

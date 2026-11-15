@@ -75,6 +75,8 @@ class CharacterCard:
     total_kills: Optional[int] = None
     creature_kills: Optional[int] = None
     pvp_rank: Optional[int] = None
+    slug: str = ""
+    ruleset: str = "normal"
     avatar: Optional[str] = None
 
 
@@ -117,6 +119,13 @@ def parse_professions(data: Any) -> list[tuple[str, Optional[int], Optional[int]
             skill, maxed = best.get("skill_points"), best.get("max_skill_points")
         out.append((pname, skill if isinstance(skill, int) else None, maxed if isinstance(maxed, int) else None))
     return out
+
+
+def armory_url(region: str, ruleset: str, name: str) -> str:
+    """The character's page on armorywowforever.com, e.g. /c/forever/us/normal/Crysania-Storm."""
+    ruleset = re.sub(r"[^a-z0-9]+", "-", (ruleset or "normal").casefold()).strip("-") or "normal"
+    slug = re.sub(r"\s+", "-", name.strip())
+    return f"https://armorywowforever.com/c/forever/{region}/{ruleset}/{slug}"
 
 
 # Classic honor ranks. The API's `pvp_rank` is 0 for no rank, then 1 to 14. Only 0 has been seen
@@ -341,6 +350,8 @@ class WowForeverChecker(Checker):
             total_kills=find_statistic(stats, "Total kills"),
             creature_kills=find_statistic(stats, "Creatures killed"),
             pvp_rank=pvp_rank if isinstance(pvp_rank, int) else None,
+            slug=slug,
+            ruleset=_name(profile.get("ruleset")) or "normal",
             avatar=avatar,
         )
 
