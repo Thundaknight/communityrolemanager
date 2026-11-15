@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -190,7 +190,10 @@ CREATE TABLE alts (
 CREATE INDEX idx_alts_user ON alts (guild_id, user_id);
 """
 
-MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5, 6: _SCHEMA_V6}
+# v7: the one channel where /player stats may be used (NULL = anywhere).
+_SCHEMA_V7 = "ALTER TABLE settings ADD COLUMN stats_channel_id INTEGER;"
+
+MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -267,11 +270,11 @@ class Database:
     async def get_settings(self, server_id: int) -> dict[str, Any]:
         row = await self._one("SELECT * FROM settings WHERE server_id = ?", (server_id,))
         if row is None:
-            return {"server_id": server_id, "audit_channel_id": None, "admin_role_id": None}
+            return {"server_id": server_id, "audit_channel_id": None, "admin_role_id": None, "stats_channel_id": None}
         return dict(row)
 
     async def set_setting(self, server_id: int, key: str, value: Optional[int]) -> None:
-        if key not in ("audit_channel_id", "admin_role_id"):
+        if key not in ("audit_channel_id", "admin_role_id", "stats_channel_id"):
             raise ValueError(f"unknown setting {key}")
         await self._run(
             f"INSERT INTO settings (server_id, {key}) VALUES (?, ?) "

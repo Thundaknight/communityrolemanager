@@ -142,7 +142,30 @@ class PlayerStats(commands.GroupCog, group_name="player", group_description="Loo
                 "`/player stats` is for members of a WoW: Forever guild. Join one with its Join button, "
                 "or use `/linkname` if you already have its role."
             )
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await self.check_channel(interaction)
+        # The card is posted for everyone to see; errors stay private to whoever asked.
+        await interaction.response.defer(thinking=True)
+        try:
+            embed = await self._card(interaction, guilds, member, ingame_name)
+        except BotError as exc:
+            try:
+                await interaction.delete_original_response()
+            except discord.HTTPException:
+                pass
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
+        await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+    async def check_channel(self, interaction: discord.Interaction) -> None:
+        """Enforce /config statschannel. A deleted channel never locks the command."""
+        wanted = (await self.bot.db.get_settings(interaction.guild_id))["stats_channel_id"]
+        if wanted is None or interaction.guild.get_channel(wanted) is None:
+            return
+        here = interaction.channel_id
+        if here != wanted and getattr(interaction.channel, "parent_id", None) != wanted:
+            raise BotError(f"Please use `/player stats` in <#{wanted}>.")
+
+    async def _card(self, interaction, guilds, member, ingame_name) -> discord.Embed:
         checker = get_checker("wowforever")
 
         candidates = await self._candidates(interaction, guilds, member, ingame_name)
@@ -181,11 +204,7 @@ class PlayerStats(commands.GroupCog, group_name="player", group_description="Loo
 
         note = f"\nAlt of <@{alt_of}>" if alt_of else ""
         region = guild["ingame_link"].split(":", 1)[0]
-        await interaction.followup.send(
-            embed=build_embed(card, roster.label.rsplit(" [", 1)[0], region, note),
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        return build_embed(card, roster.label.rsplit(" [", 1)[0], region, note)
 
 
 async def setup(bot):

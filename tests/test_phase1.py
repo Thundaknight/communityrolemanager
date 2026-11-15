@@ -157,6 +157,7 @@ class Env:
         i.response.send_modal = AsyncMock()
         i.response.defer = AsyncMock()
         i.followup.send = AsyncMock()
+        i.delete_original_response = AsyncMock()
         return i
 
     async def seed(self, plus_role=True):
@@ -245,7 +246,7 @@ def test_commands_register():
             "guild add", "guild roles", "guild channels", "guild link", "guild welcome", "guild panel",
             "guild info", "guild dailycheck", "guild list", "guild remove",
             "officer add", "officer remove", "officer level", "officer list",
-            "config auditlog", "config adminrole", "config show",
+            "config auditlog", "config adminrole", "config statschannel", "config show",
             "alt add", "alt remove", "alt list",
             "player stats",
         }

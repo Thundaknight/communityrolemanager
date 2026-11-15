@@ -3,11 +3,14 @@
 Battle.net is faked. The profile, professions and statistics layouts are copied from a live
 answer for a real character (2026-11-14).
 """
+import re
+
 import pytest
 
 from bot import checkers
 from bot.cogs.player import PlayerStats, build_embed
 from bot.cogs.players import Players
+from bot.cogs.settings import ConfigCog
 from bot.common import BotError
 
 from .test_phase1 import SERVER, Env, FakeMember, run
@@ -133,7 +136,9 @@ def test_main_character_card_and_layout():
         assert f["📚 Primary Professions"] == "🛠️ Tailoring: 108/150\n🛠️ Enchanting: 134/150"
         assert f["📊 Kills"] == "🎖️ PvP Rank: Civilian\n⚔️ Honorable Kills: 158\n💀 Total Kills: 2,345\n🐺 Creature Kills: 2,178"
         assert embed.thumbnail.url == "https://x/avatar.png"
-        assert i.followup.send.call_args.kwargs["ephemeral"] is True
+        # Posted for everyone to see.
+        assert not i.followup.send.call_args.kwargs.get("ephemeral")
+        i.response.defer.assert_awaited_with(thinking=True)
 
         # No arguments: yourself.
         i = env.interaction(users[300])
@@ -182,9 +187,18 @@ def test_errors():
         cog = PlayerStats(env.bot)
 
         async def fails(user, member_arg, name, match):
+            """The error is private: raised before the reply starts, or sent ephemeral after
+            the public "thinking" message has been deleted."""
             i = env.interaction(user)
-            with pytest.raises(BotError, match=match):
+            try:
                 await cog.stats.callback(cog, i, member_arg, name)
+            except BotError as exc:
+                assert re.search(match, str(exc)), str(exc)
+                return i
+            i.delete_original_response.assert_awaited()
+            args, kwargs = i.followup.send.call_args
+            assert kwargs["ephemeral"] is True and "embed" not in kwargs
+            assert re.search(match, args[0]), args[0]
             return i
 
         # Not in a WoW guild at all.
@@ -215,8 +229,8 @@ def test_registered_but_left_the_game():
         await players.addplayer.callback(players, env.interaction(env.admin), "Arthas", "Wardens", gone, "Menethil")
         cog = PlayerStats(env.bot)
         i = env.interaction(users[300])
-        with pytest.raises(BotError, match="isn't a current member of \\*\\*Wardens\\*\\* in game"):
-            await cog.stats.callback(cog, i, gone, None)
+        await cog.stats.callback(cog, i, gone, None)
+        assert "isn't a current member of **Wardens** in game" in i.followup.send.call_args.args[0]
 
     run(go())
 
@@ -237,3 +251,51 @@ def test_embed_handles_missing_numbers():
     f = {x.name: x.value for x in embed.fields}
     assert f["📚 Primary Professions"] == "🛠️ None learned yet"
     assert "Honorable Kills: unknown" in f["📊 Kills"]
+
+
+def test_stats_channel_limit():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    async def go():
+        env, row, users = await world()
+        cog, cfg = PlayerStats(env.bot), ConfigCog(env.bot)
+        channel = MagicMock()
+        channel.id, channel.mention = 555, "<#555>"
+        channel.permissions_for.return_value = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+
+        # Only admins set it.
+        with pytest.raises(BotError, match="Only server admins"):
+            await cfg.statschannel.callback(cfg, env.interaction(users[300]), channel)
+        i = env.interaction(env.admin)
+        await cfg.statschannel.callback(cfg, i, channel)
+        assert "only be used in <#555>" in i.response.send_message.call_args.args[0]
+        assert (await env.db.get_settings(SERVER))["stats_channel_id"] == 555
+
+        # The channel exists in the fake guild, so the limit applies.
+        env.guild.channel(555)
+        for other, ok in ((444, False), (555, True)):
+            i = env.interaction(users[300])
+            i.channel_id = other
+            if ok:
+                await cog.stats.callback(cog, i, None, None)
+                assert i.followup.send.call_args.kwargs["embed"].title == "🛡️ Thunder Starlord"
+            else:
+                with pytest.raises(BotError, match="Please use `/player stats` in <#555>"):
+                    await cog.stats.callback(cog, i, None, None)
+                i.response.defer.assert_not_awaited()
+
+        # A thread inside the allowed channel counts too.
+        i = env.interaction(users[300])
+        i.channel_id, i.channel = 777, SimpleNamespace(parent_id=555)
+        await cog.stats.callback(cog, i, None, None)
+        assert "embed" in i.followup.send.call_args.kwargs
+
+        # Cleared again: anywhere works.
+        await cfg.statschannel.callback(cfg, env.interaction(env.admin), None)
+        i = env.interaction(users[300])
+        i.channel_id = 444
+        await cog.stats.callback(cog, i, None, None)
+        assert "embed" in i.followup.send.call_args.kwargs
+
+    run(go())

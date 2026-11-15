@@ -230,7 +230,7 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/officer add`, `/officer remove` | Officer+, Admin | Assign or unassign ordinary officers |
 | `/officer level` | Admin | Raise to Officer+ or lower back to officer |
 | `/officer list` | Officer, Officer+, Admin | Show a guild's officers |
-| `/config auditlog`, `/config adminrole`, `/config show` | Admin | Server-wide settings |
+| `/config auditlog`, `/config adminrole`, `/config statschannel [channel]`, `/config show` | Admin | Server-wide settings. `statschannel` limits `/player stats` to one channel (empty = any channel) |
 | `/addplayer playername guild member [extra] [send_welcome]` | Officer, Officer+, Admin | Add an existing player with no application. Moves them if they are in another guild of the same game. `send_welcome` (Yes/No, default No) also posts the guild's welcome message |
 | `/rewelcome guild member` | Officer, Officer+, Admin | Post a registered player's welcome message again in the guild's welcome channel |
 | `/removeplayer guild member` | Officer of that guild, Officer+, Admin | Remove a player and their role. If they hold the guild role but were never registered, just the role is removed |
@@ -241,7 +241,7 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/alt remove guild playername [member]` | Player (own alts), Officer, Officer+, Admin | Remove an alt |
 | `/alt list guild [member]` | Player (own), Officer, Officer+, Admin | Show a player's main and alts. Alts also appear in `/roster`, `/whois`, `/mynames`, and are removed when the main is |
 | `/whois member` or `/whois ingame_name` | Anyone in the guild; Admin sees all | Look up a member, or search by part of an in-game name. Mains and alts are both listed, alts marked (alt). Results are limited to guilds you belong to (admins see every guild) |
-| `/player stats [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Character card (level, race, faction, primary professions, honorable, total and creature kills) from Battle.net. The guild comes from your own registration. `member` shows their main; `ingame_name` finds a main, an alt, or an unregistered member of the in-game guild; neither shows you. Only current in-game members of your guild at level 10 or higher; the reply is private |
+| `/player stats [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Character card (level, race, faction, primary professions, honorable, total and creature kills) from Battle.net. The guild comes from your own registration. `member` shows their main; `ingame_name` finds a main, an alt, or an unregistered member of the in-game guild; neither shows you. Only current in-game members of your guild at level 10 or higher. The card is posted publicly; errors are private. Limited to one channel if `/config statschannel` is set |
 | `/linkname guild playername [extra]` | Members who already hold that guild's role | Register your own in-game name with no application. For members who had the role before the bot was set up. One use per guild; officers correct mistakes with `/editplayer` |
 | `/mynames` | Everyone | Your own registrations and pending applications |
 
