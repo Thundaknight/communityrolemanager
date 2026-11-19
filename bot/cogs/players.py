@@ -418,7 +418,7 @@ class Players(commands.Cog):
                 )
             more = f"\n…and {len(entries) - len(shown)} more. Narrow the search." if len(entries) > len(shown) else ""
             text = head + "\n" + "\n".join(lines) + more
-        await interaction.response.send_message(text[:1990], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.response.send_message(text[:1990], allowed_mentions=discord.AllowedMentions.none())
 
     # ---- /linkname -------------------------------------------------------
     @app_commands.guild_only()

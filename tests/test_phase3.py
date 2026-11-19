@@ -150,6 +150,7 @@ def test_whois_scope_and_mynames():
         i = env.interaction(snow_officer)  # a SNOW officer must not see the other guild's entry
         await players.whois.callback(players, i, kirk)
         assert "SNOW" in said(i) and "Rebels" not in said(i)
+        assert not i.response.send_message.call_args.kwargs.get("ephemeral")  # results are posted publicly
 
         spock = FakeMember(env.guild, 301)
         i = env.interaction(spock)
