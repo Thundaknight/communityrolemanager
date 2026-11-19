@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -193,7 +193,21 @@ CREATE INDEX idx_alts_user ON alts (guild_id, user_id);
 # v7: the one channel where /player stats may be used (NULL = anywhere).
 _SCHEMA_V7 = "ALTER TABLE settings ADD COLUMN stats_channel_id INTEGER;"
 
-MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7}
+# v8: the last in-game roster seen by the daily check, so the next run can tell who left the game guild.
+# One row per guild; `link` is the in-game link it was taken from, so relinking starts a fresh baseline.
+_SCHEMA_V8 = """
+CREATE TABLE roster_snapshots (
+    guild_id INTEGER PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,
+    link     TEXT NOT NULL,
+    taken_at TEXT NOT NULL,
+    entries  TEXT NOT NULL
+);
+"""
+
+MIGRATIONS = {
+    1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
+    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8,
+}
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -391,6 +405,18 @@ class Database:
 
     async def remove_guild(self, guild_id: int) -> None:
         await self._run("DELETE FROM guilds WHERE id = ?", (guild_id,))
+
+    # ---- in-game roster snapshots -------------------------------------------
+    async def get_snapshot(self, guild_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM roster_snapshots WHERE guild_id = ?", (guild_id,))
+
+    async def save_snapshot(self, guild_id: int, link: str, entries: list[dict[str, Any]]) -> None:
+        await self._run(
+            "INSERT INTO roster_snapshots (guild_id, link, taken_at, entries) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET link = excluded.link, taken_at = excluded.taken_at, "
+            "entries = excluded.entries",
+            (guild_id, link, now(), json.dumps(entries)),
+        )
 
     # ---- officers ---------------------------------------------------------
     async def get_officer(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:

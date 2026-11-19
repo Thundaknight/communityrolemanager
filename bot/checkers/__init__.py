@@ -57,6 +57,8 @@ class Checker:
     needs_server = False
 
     needs_region = False
+    #: the daily check keeps a snapshot of the in-game roster and reports who left since the last one
+    tracks_departures = False
     #: appended to a "not found" result, for games whose API lags behind the game
     not_found_hint = ""
 

@@ -1,0 +1,237 @@
+"""The daily check's second half: snapshot the in-game roster, report who joined and who left the game guild."""
+import copy
+
+import aiosqlite
+import pytest
+
+from bot import checkers
+from bot.cogs.players import Players
+from bot.cogs.rostercheck import RosterCheck
+from bot.db import MIGRATIONS, Database
+
+from .test_phase1 import SERVER, Env, FakeMember, run
+from .test_phase2 import OFFICERS, setup_guild
+from .test_phase4 import LINK as STFC_LINK, PLAYERS, Site, make_page, player
+from .test_phase6 import LINK, ROSTER, FakeBattleNet
+
+
+def member(name, surname, level=40, rank=3):
+    return {"character": {"name": name, "surname": surname, "slug": f"{name}-{surname}".lower(), "level": level}, "rank": rank}
+
+
+@pytest.fixture(autouse=True)
+def bnet(monkeypatch):
+    fake = FakeBattleNet()
+    fake.body = copy.deepcopy(ROSTER)
+    checkers.clear_cache()
+    monkeypatch.setattr(checkers.CHECKERS["wowforever"], "_client", fake)
+    yield fake
+    checkers.clear_cache()
+
+
+async def start(env):
+    await env.db.add_game(SERVER, "WoW Forever", "wowforever")
+    row = await setup_guild(env, "Wardens", game="WoW Forever")
+    await env.db.update_guild(row["id"], ingame_link=LINK)
+    env.bot.guilds = [env.guild]
+    # Jaina Proudmoore is registered; Thunder Starlord and Thunder Bluff are not in Discord at all.
+    players = Players(env.bot)
+    await players.addplayer.callback(players, env.interaction(env.admin), "Jaina", "Wardens", FakeMember(env.guild, 301), "Proudmoore")
+    return await env.db.get_guild(SERVER, "Wardens"), RosterCheck(env.bot)
+
+
+def left_posts(env):
+    texts = [text for text, _ in env.guild.channel(OFFICERS).sent]
+    return [t for t in texts if t.startswith("**Daily guild changes")]
+
+
+def test_first_run_only_takes_a_baseline(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        assert await env.db.get_snapshot(row["id"]) is None
+        await cog.run_all()
+        assert left_posts(env) == []
+        snap = await env.db.get_snapshot(row["id"])
+        assert snap["link"] == LINK and "Jaina" in snap["entries"] and "Thunder" in snap["entries"]
+
+    run(go())
+
+
+def test_reports_joins_and_leaves_registered_or_not(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await cog.run_all()                       # baseline: Thunder Starlord, Jaina Proudmoore, Thunder Bluff
+
+        bnet.body["members"] = [bnet.body["members"][0]]   # Jaina and Thunder Bluff left
+        bnet.body["members"].append(member("Arthas", "Menethil", level=21))  # a new arrival
+        await cog.run_all()
+        posts = left_posts(env)
+        assert len(posts) == 1
+        text = posts[0]
+        assert "Daily guild changes: Wardens" in text
+        assert "**New in the guild in game (1)**\n- Arthas Menethil (level 21), not registered here" in text
+        assert "**No longer in the guild in game (2)**" in text
+        assert "- Jaina Proudmoore (level 44), <@301>" in text            # registered: names the Discord user
+        assert "- Thunder Bluff (level 12), not registered here" in text  # not in Discord: still listed
+        assert "Thunder Starlord" not in text
+
+        await cog.run_all()                       # the snapshot moved on, so nothing is repeated
+        assert len(left_posts(env)) == 1
+
+    run(go())
+
+
+def test_alts_are_named_as_alts(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await env.db.add_alt(SERVER, row["id"], 301, "Thunder Bluff", {}, 1)
+        await cog.run_all()
+        bnet.body["members"] = [bnet.body["members"][0]]
+        await cog.run_all()
+        assert "- Thunder Bluff (level 12), alt of <@301>" in left_posts(env)[0]
+
+    run(go())
+
+
+def test_bad_answers_never_look_like_everyone_leaving(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await cog.run_all()
+        before = (await env.db.get_snapshot(row["id"]))["entries"]
+
+        bnet.body["members"] = []                 # empty list: treated as a bad lookup
+        await cog.run_all()
+        bnet.status = 500                         # API failure
+        await cog.run_all()
+        assert left_posts(env) == []
+        assert (await env.db.get_snapshot(row["id"]))["entries"] == before
+
+        # More than half gone is still reported, with a warning (needs 10+ in the old snapshot).
+        bnet.status = 200
+        bnet.body["members"] = [member(f"Hero{n}", "Test") for n in range(12)]
+        await cog.run_all()
+        bnet.body["members"] = bnet.body["members"][:4]
+        await cog.run_all()
+        assert "Over half the roster" in left_posts(env)[-1]
+
+    run(go())
+
+
+def test_relinking_starts_a_fresh_baseline(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await cog.run_all()
+        bnet.body["members"] = [member("Other", "Guild")]
+        await env.db.update_guild(row["id"], ingame_link="eu:other-guild")
+        bnet_get = bnet.get
+
+        async def get(region, path):
+            return await bnet_get(region, "/data/wow/guild/frost-wardens/roster")
+        bnet.get = get
+        await cog.run_all()
+        assert left_posts(env) == []
+        assert (await env.db.get_snapshot(row["id"]))["link"] == "eu:other-guild"
+
+    run(go())
+
+
+def test_respects_the_daily_switch_and_other_games(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await env.db.update_guild(row["id"], daily_check_enabled=0)
+        await cog.run_all()
+        assert await env.db.get_snapshot(row["id"]) is None   # switched off: no snapshot either
+
+        # A guild whose game has no in-game check is left alone.
+        other = await setup_guild(env, "SNOW", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        await cog.run_all()
+        assert await env.db.get_snapshot(other["id"]) is None
+
+    run(go())
+
+
+def test_failed_post_keeps_the_old_snapshot(bnet, monkeypatch):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await cog.run_all()
+        old = (await env.db.get_snapshot(row["id"]))["entries"]
+        bnet.body["members"] = [bnet.body["members"][0]]
+
+        channel = env.guild.channel(OFFICERS)
+        channel.fail = True
+        await cog.run_all()
+        assert (await env.db.get_snapshot(row["id"]))["entries"] == old   # tomorrow reports them again
+
+        channel.fail = False
+        await cog.run_all()
+        assert len(left_posts(env)) == 1
+
+    run(go())
+
+
+def test_upgrade_from_v7_adds_snapshots(tmp_path):
+    async def go():
+        path = str(tmp_path / "bot.db")
+        conn = await aiosqlite.connect(path)
+        for n in range(1, 8):
+            await conn.executescript(MIGRATIONS[n])
+        await conn.execute("PRAGMA user_version = 7")
+        await conn.commit()
+        await conn.close()
+        db = await Database.open(path)
+        tables = {r[0] for r in await db._all("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "roster_snapshots" in tables
+        await db.close()
+
+    run(go())
+
+
+def test_arrivals_alone_are_reported(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await cog.run_all()
+        bnet.body["members"].append(member("Sylvanas", "Windrunner", level=10))
+        await cog.run_all()
+        text = left_posts(env)[0]
+        assert "New in the guild in game (1)" in text and "No longer" not in text
+        await cog.run_all()
+        assert len(left_posts(env)) == 1
+
+    run(go())
+
+
+def test_stfc_guilds_get_the_same_report(monkeypatch):
+    async def go():
+        env = await Env().start()
+        row = await setup_guild(env)              # SNOW, STFC
+        await env.db.update_guild(row["id"], ingame_link=STFC_LINK)
+        env.bot.guilds = [env.guild]
+        cog, players = RosterCheck(env.bot), Players(env.bot)
+        await players.addplayer.callback(players, env.interaction(env.admin), "[SNOW]StarlordThunder", "SNOW", FakeMember(env.guild, 300), None)
+        site = Site()
+        checkers.clear_cache()
+        monkeypatch.setattr(checkers.CHECKERS["stfc"], "_sources", [site])
+
+        await cog.run_all()                       # baseline
+        assert left_posts(env) == []
+
+        # Wanderer and LBoogie0823 leave, a new player joins.
+        site.html = make_page([PLAYERS[0], PLAYERS[2], player("NewRecruit", "Agent", 12)])
+        await cog.run_all()
+        text = left_posts(env)[0]
+        assert "Daily guild changes: SNOW" in text
+        assert "- NewRecruit (level 12), not registered here" in text
+        assert "No longer in the guild in game (2)" in text
+        assert "- LBoogie0823 (level 46), not registered here" in text and "- Wanderer (level 30)" in text
+        assert "StarlordThunder" not in text
+        checkers.clear_cache()
+
+    run(go())

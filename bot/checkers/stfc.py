@@ -98,6 +98,7 @@ async def fetch_browserless(url: str) -> str:
 class StfcChecker(Checker):
     key = "stfc"
     needs_server = True
+    tracks_departures = True
     link_help = (
         "Give the alliance's stfc.pro ID or page address (for example "
         "`https://stfc.pro/alliances/2549187814`) and its server number."

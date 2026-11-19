@@ -202,6 +202,7 @@ class BattleNet:
 class WowForeverChecker(Checker):
     key = "wowforever"
     needs_region = True
+    tracks_departures = True
     link_help = "Give the guild's exact name and its region (us, eu, kr or tw)."
     not_found_hint = (
         "A character only shows up from level 10 and after logging out, so a new one can take a while."

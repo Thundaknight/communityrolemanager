@@ -14,6 +14,7 @@ import datetime
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -21,7 +22,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from ..checkers import CheckError, get_checker, get_roster
+from ..checkers import CheckError, Roster, get_checker, get_roster, normalize_name
 from ..common import BotError, guild_autocomplete, is_officer_or_admin, require_guild
 
 log = logging.getLogger("rolebot")
@@ -110,6 +111,78 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
     return result
 
 
+# ---- who left the game guild ---------------------------------------------------
+def snapshot_of(roster: Roster) -> list[dict]:
+    return [{"name": e.name, "key": e.key, "level": e.level} for e in roster.entries]
+
+
+def find_departures(previous: list[dict], roster: Roster) -> list[dict]:
+    """Characters in the previous snapshot who are no longer in the roster. A character still counts as
+    present if either its game ID or its name matches, so a missing ID or a rename can't fake a departure."""
+    keys = {e.key.casefold() for e in roster.entries if e.key}
+    names = {normalize_name(e.name) for e in roster.entries}
+    gone = []
+    for old in previous:
+        key = (old.get("key") or "").casefold()
+        if (key and key in keys) or normalize_name(old.get("name", "")) in names:
+            continue
+        gone.append(old)
+    return sorted(gone, key=lambda o: o.get("name", "").casefold())
+
+
+def find_arrivals(previous: list[dict], roster: Roster) -> list[dict]:
+    """Characters in today's roster who weren't in the previous snapshot (same ID-or-name rule as above)."""
+    keys = {(o.get("key") or "").casefold() for o in previous} - {""}
+    names = {normalize_name(o.get("name", "")) for o in previous}
+    new = [
+        d for d in snapshot_of(roster)
+        if not ((d["key"] and d["key"].casefold() in keys) or normalize_name(d["name"]) in names)
+    ]
+    return sorted(new, key=lambda d: d["name"].casefold())
+
+
+async def registered_owners(bot, guild_row) -> dict[str, tuple[int, bool]]:
+    """Every registered character of a guild, keyed by normalized name and by slug form ("first-surname"),
+    mapped to (discord user id, is an alt)."""
+    owners: dict[str, tuple[int, bool]] = {}
+    for rows, is_alt in ((await bot.db.list_members(guild_row["id"]), False), (await bot.db.list_alts(guild_row["id"]), True)):
+        for r in rows:
+            name = normalize_name(r["ingame_name"])
+            owners[name] = owners[re.sub(r"\s+", "-", name)] = (r["user_id"], is_alt)
+    return owners
+
+
+def _change_lines(heading: str, people: list[dict], owners: dict) -> list[str]:
+    esc = discord.utils.escape_markdown
+    lines = [f"**{heading} ({len(people)})**"]
+    for old in people[:MAX_LISTED]:
+        name = old.get("name", "?")
+        owner = owners.get(normalize_name(name)) or owners.get((old.get("key") or "").casefold())
+        text = f"- {esc(name)}"
+        if old.get("level"):
+            text += f" (level {old['level']})"
+        if owner:
+            user_id, is_alt = owner
+            text += f", {'alt of ' if is_alt else ''}<@{user_id}>"
+        else:
+            text += ", not registered here"
+        lines.append(text)
+    if len(people) > MAX_LISTED:
+        lines.append(f"...and {len(people) - MAX_LISTED} more")
+    return lines
+
+
+def format_changes(guild_row, arrivals: list[dict], departed: list[dict], owners: dict, since: str, mass_drop: bool) -> str:
+    lines = [f"**Daily guild changes: {guild_row['name']}** (since the check on {since})"]
+    if arrivals:
+        lines += _change_lines("New in the guild in game", arrivals, owners)
+    if departed:
+        lines += _change_lines("No longer in the guild in game", departed, owners)
+    if mass_drop:
+        lines.append("Over half the roster is gone. If that looks wrong, the game's API may have sent a partial list.")
+    return "\n".join(lines)[:1990]
+
+
 def _listed(items: list[str]) -> str:
     shown = items[:MAX_LISTED]
     more = len(items) - len(shown)
@@ -193,14 +266,61 @@ class RosterCheck(commands.Cog):
             full = await self.bot.db.get_guild_by_id(row["id"])
             c = await compare(self.bot, guild, full)
             # Stay quiet when everything matches. A failed in-game lookup is worth one line.
-            if c.clean and not (c.api_note and "skipped" in c.api_note):
-                continue
+            sent = 0
+            if not c.clean or (c.api_note and "skipped" in c.api_note):
+                try:
+                    await channel.send(format_report(full, c, detailed=False), allowed_mentions=discord.AllowedMentions.none())
+                    sent += 1
+                except discord.HTTPException as exc:
+                    log.warning("Could not post roster check for %s: %s", full["name"], exc)
+            # Second check: who joined and who left the guild in game since yesterday's snapshot.
+            sent += await self.check_changes(full, channel)
+            posted += sent
+            if sent:
+                await asyncio.sleep(2)  # be gentle with the game sites
+        return posted
+
+    async def check_changes(self, full, channel) -> int:
+        """Compare today's in-game roster with the stored snapshot and post who is new and who is gone,
+        whether or not they are in Discord. The first run, a relink, or a failed lookup only (re)sets or keeps the baseline.
+        Returns 1 if a report was posted."""
+        checker = get_checker(full["checker"])
+        if checker is None or not checker.tracks_departures or not full["ingame_link"]:
+            return 0
+        try:
+            # compare() just fetched this roster, so this normally comes from the cache.
+            api = await get_roster(checker, full["ingame_link"])
+        except CheckError:
+            return 0  # the comparison above already reported the failed lookup
+        except Exception:
+            log.exception("Guild change check could not fetch the roster for %s", full["name"])
+            return 0
+        if not api.complete or not api.entries:
+            return 0  # an empty answer is treated as a bad lookup, never as everyone leaving
+
+        previous = await self.bot.db.get_snapshot(full["id"])
+        departed: list[dict] = []
+        arrivals: list[dict] = []
+        old_entries: list[dict] = []
+        if previous is not None and previous["link"] == full["ingame_link"]:
+            old_entries = json.loads(previous["entries"])
+            departed = find_departures(old_entries, api)
+            arrivals = find_arrivals(old_entries, api)
+        posted = 0
+        if departed or arrivals:
+            owners = await registered_owners(self.bot, full)
+            text = format_changes(
+                full, arrivals, departed, owners, previous["taken_at"][:10],
+                mass_drop=len(old_entries) >= 10 and len(departed) * 2 > len(old_entries),
+            )
             try:
-                await channel.send(format_report(full, c, detailed=False), allowed_mentions=discord.AllowedMentions.none())
-                posted += 1
+                await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+                posted = 1
             except discord.HTTPException as exc:
-                log.warning("Could not post roster check for %s: %s", full["name"], exc)
-            await asyncio.sleep(2)  # be gentle with the game sites
+                # Keep the old snapshot so tomorrow's run reports the same changes again.
+                log.warning("Could not post guild changes for %s: %s", full["name"], exc)
+                return 0
+        await self.bot.db.save_snapshot(full["id"], full["ingame_link"], snapshot_of(api))
         return posted
 
     @app_commands.guild_only()
