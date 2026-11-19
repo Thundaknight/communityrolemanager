@@ -235,3 +235,50 @@ def test_stfc_guilds_get_the_same_report(monkeypatch):
         checkers.clear_cache()
 
     run(go())
+
+
+def test_roster_and_rostercheck_post_publicly(bnet):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from bot.cogs.players import PAGE_SIZE, RosterView
+
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        players = Players(env.bot)
+
+        i = env.interaction(env.admin)
+        await players.roster.callback(players, i, "Wardens")
+        assert i.response.send_message.call_args.kwargs.get("ephemeral") in (None, False)
+
+        i = env.interaction(env.admin)
+        await cog.rostercheck.callback(cog, i, "Wardens")
+        assert not i.response.defer.call_args.kwargs.get("ephemeral")
+        assert not i.followup.send.call_args.kwargs.get("ephemeral")
+
+        # Still restricted: outsiders and ordinary players are refused (privately, by the error handler);
+        # officers of this guild are allowed.
+        from bot.common import BotError
+        from bot.db import OFFICER
+
+        outsider = FakeMember(env.guild, 399)
+        for command in (players.roster, cog.rostercheck):
+            i = env.interaction(outsider)
+            with pytest.raises(BotError, match="Only officers"):
+                await command.callback(command.binding, i, "Wardens")
+            assert not i.response.defer.called and not i.response.send_message.called
+        officer = FakeMember(env.guild, 200)
+        await env.db.set_officer(SERVER, row["id"], officer.id, OFFICER, 1)
+        for command in (players.roster, cog.rostercheck):
+            await command.callback(command.binding, env.interaction(officer), "Wardens")
+
+        # Anyone can read the public roster, but only the person who ran it can turn its pages.
+        view = RosterView("x", [f"line {n}" for n in range(PAGE_SIZE + 1)], owner_id=env.admin.id)
+        other, owner = MagicMock(), MagicMock()
+        other.user.id, owner.user.id = 999, env.admin.id
+        other.response.send_message = AsyncMock()
+        assert await view.interaction_check(other) is False
+        assert other.response.send_message.call_args.kwargs["ephemeral"] is True
+        assert await view.interaction_check(owner) is True
+
+    run(go())

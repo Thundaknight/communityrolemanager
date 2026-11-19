@@ -88,15 +88,23 @@ def alt_suffix(alts, guild_id: int) -> str:
 
 
 class RosterView(discord.ui.View):
-    """Previous/Next paging over a snapshot of the roster. Shown privately to one person."""
+    """Previous/Next paging over a snapshot of the roster. The roster is posted publicly, but only the
+    person who ran the command can turn its pages."""
 
-    def __init__(self, title: str, lines: list[str]):
+    def __init__(self, title: str, lines: list[str], owner_id: Optional[int] = None):
         super().__init__(timeout=300)
+        self.owner_id = owner_id
         self.title = title
         self.lines = lines
         self.page = 0
         self.pages = max(1, -(-len(lines) // PAGE_SIZE))
         self._sync()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.owner_id is not None and interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who ran `/roster` can change its pages.", ephemeral=True)
+            return False
+        return True
 
     def _sync(self) -> None:
         self.previous.disabled = self.page == 0
@@ -344,9 +352,10 @@ class Players(commands.Cog):
         )
         for p in unlinked:
             lines.append(f"**Unlinked** · <@{p.id}> ({discord.utils.escape_markdown(p.display_name)})")
-        view = RosterView(f"{row['name']} roster", lines)
+        view = RosterView(f"{row['name']} roster", lines, owner_id=interaction.user.id)
         await interaction.response.send_message(
-            embed=view.embed(), view=view if view.pages > 1 else discord.utils.MISSING, ephemeral=True
+            embed=view.embed(), view=view if view.pages > 1 else discord.utils.MISSING,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
     # ---- /whois -----------------------------------------------------------

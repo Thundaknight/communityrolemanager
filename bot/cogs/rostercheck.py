@@ -330,7 +330,7 @@ class RosterCheck(commands.Cog):
         row = await require_guild(self.bot, interaction, guild)
         if not await is_officer_or_admin(self.bot, interaction.user, row["id"]):
             raise BotError(f"Only officers of **{row['name']}** and admins can do this.")
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(thinking=True)
         c = await compare(self.bot, interaction.guild, row)
         if c.clean and not c.unregistered_in_game:
             text = f"**Roster check: {row['name']}**\nEverything matches."
@@ -340,7 +340,7 @@ class RosterCheck(commands.Cog):
                 text += f"\n{c.api_note}"
         else:
             text = format_report(row, c, detailed=True)
-        await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def setup(bot):

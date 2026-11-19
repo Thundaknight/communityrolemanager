@@ -101,7 +101,7 @@ Once linked:
   failed. It never approves anyone; an officer still decides.
 - **Daily check** (16:00 UTC by default) compares the guild's role holders, the bot's roster and
   the stfc.pro member list, and posts only mismatches to the guild's officer channel.
-- **`/rostercheck guild`** runs the same comparison on demand, privately, and also names alliance
+- **`/rostercheck guild`** runs the same comparison on demand, posted publicly in the channel, and also names alliance
   members who haven't registered.
 
 Names are matched ignoring letter case and a leading tag, so `[SNOW]StarlordThunder` matches
@@ -235,8 +235,8 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/rewelcome guild member` | Officer, Officer+, Admin | Post a registered player's welcome message again in the guild's welcome channel |
 | `/removeplayer guild member` | Officer of that guild, Officer+, Admin | Remove a player and their role. If they hold the guild role but were never registered, just the role is removed |
 | `/editplayer guild member new_name [extra]` | Officer, Officer+, Admin | Correct a registered in-game name |
-| `/roster guild` | Officer, Officer+, Admin | In-game name, Discord name and date added, 20 per page |
-| `/rostercheck guild` | Officer, Officer+, Admin | Compare role holders, roster and in-game roster now |
+| `/roster guild` | Officer, Officer+, Admin | In-game name, Discord name and date added, 20 per page. Posted publicly; only the person who ran it can change pages |
+| `/rostercheck guild` | Officer, Officer+, Admin | Compare role holders, roster and in-game roster now (posted publicly) |
 | `/alt add guild playername [extra] [member]` | Player (own alts), Officer, Officer+, Admin | Register an extra character. Only possible once the main is on the guild roster. Officers/admins can use `member` for someone else. Shows the in-game check but never blocks on it |
 | `/alt remove guild playername [member]` | Player (own alts), Officer, Officer+, Admin | Remove an alt |
 | `/alt list guild [member]` | Player (own), Officer, Officer+, Admin | Show a player's main and alts. Alts also appear in `/roster`, `/whois`, `/mynames`, and are removed when the main is |

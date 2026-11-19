@@ -274,7 +274,7 @@ def test_roster_comparison_and_daily_report(stfc):
         i = env.interaction(env.admin)
         await cog.rostercheck.callback(cog, i, "SNOW")
         assert "Wanderer, ŘICKJÆMES" in i.followup.send.call_args.args[0]
-        assert i.followup.send.call_args.kwargs["ephemeral"] is True
+        assert not i.followup.send.call_args.kwargs.get("ephemeral")  # posted publicly
         with pytest.raises(BotError):
             await cog.rostercheck.callback(cog, env.interaction(FakeMember(env.guild, 399)), "SNOW")
 
