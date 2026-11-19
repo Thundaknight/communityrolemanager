@@ -23,6 +23,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from ..checkers import CheckError, Roster, get_checker, get_roster, normalize_name
+from .players import RosterView
 from ..common import BotError, guild_autocomplete, is_officer_or_admin, require_guild
 
 log = logging.getLogger("rolebot")
@@ -190,7 +191,8 @@ def _listed(items: list[str]) -> str:
 
 
 def format_report(guild_row, c: Comparison, detailed: bool) -> str:
-    """Build the report text. `detailed` (used by /rostercheck) also names unregistered in-game players."""
+    """Build the report text. `detailed` (used by /rostercheck) leaves the unregistered in-game names out of
+    the text: the command lists them on paged pages under the report instead."""
     esc = discord.utils.escape_markdown
     lines = [f"**Roster check: {guild_row['name']}**"]
     if c.role_note:
@@ -214,7 +216,7 @@ def format_report(guild_row, c: Comparison, detailed: bool) -> str:
     if c.unregistered_in_game:
         text = f"**In {c.api_label} but not registered here:** {len(c.unregistered_in_game)}"
         if detailed:
-            text += "\n" + _listed([esc(n) for n in c.unregistered_in_game])
+            text += " (full list below)"
         else:
             text += " (run `/rostercheck` for names)"
         lines.append(text)
@@ -340,7 +342,16 @@ class RosterCheck(commands.Cog):
                 text += f"\n{c.api_note}"
         else:
             text = format_report(row, c, detailed=True)
-        await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
+        view = embed = discord.utils.MISSING
+        if c.unregistered_in_game:
+            names = [f"- {discord.utils.escape_markdown(n)}" for n in c.unregistered_in_game]
+            pager = RosterView(
+                f"In {c.api_label} but not registered here", names, owner_id=interaction.user.id,
+                page_size=30, noun="player",
+            )
+            embed = pager.embed()
+            view = pager if pager.pages > 1 else discord.utils.MISSING
+        await interaction.followup.send(text, embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def setup(bot):

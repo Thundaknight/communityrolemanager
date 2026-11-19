@@ -91,18 +91,22 @@ class RosterView(discord.ui.View):
     """Previous/Next paging over a snapshot of the roster. The roster is posted publicly, but only the
     person who ran the command can turn its pages."""
 
-    def __init__(self, title: str, lines: list[str], owner_id: Optional[int] = None):
+    def __init__(
+        self, title: str, lines: list[str], owner_id: Optional[int] = None, *,
+        page_size: int = PAGE_SIZE, noun: str = "player", empty: str = "No players registered yet.",
+    ):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.title = title
         self.lines = lines
+        self.page_size, self.noun, self.empty = page_size, noun, empty
         self.page = 0
-        self.pages = max(1, -(-len(lines) // PAGE_SIZE))
+        self.pages = max(1, -(-len(lines) // page_size))
         self._sync()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if self.owner_id is not None and interaction.user.id != self.owner_id:
-            await interaction.response.send_message("Only the person who ran `/roster` can change its pages.", ephemeral=True)
+            await interaction.response.send_message("Only the person who ran this command can change its pages.", ephemeral=True)
             return False
         return True
 
@@ -111,13 +115,13 @@ class RosterView(discord.ui.View):
         self.next.disabled = self.page >= self.pages - 1
 
     def embed(self) -> discord.Embed:
-        chunk = self.lines[self.page * PAGE_SIZE : (self.page + 1) * PAGE_SIZE]
+        chunk = self.lines[self.page * self.page_size : (self.page + 1) * self.page_size]
         embed = discord.Embed(
             title=self.title,
-            description="\n".join(chunk) or "No players registered yet.",
+            description="\n".join(chunk) or self.empty,
             colour=discord.Colour.blurple(),
         )
-        embed.set_footer(text=f"{len(self.lines)} player(s) · page {self.page + 1} of {self.pages}")
+        embed.set_footer(text=f"{len(self.lines)} {self.noun}(s) · page {self.page + 1} of {self.pages}")
         return embed
 
     @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)

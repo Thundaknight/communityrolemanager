@@ -273,7 +273,9 @@ def test_roster_comparison_and_daily_report(stfc):
         # /rostercheck names the unregistered in-game players and is private.
         i = env.interaction(env.admin)
         await cog.rostercheck.callback(cog, i, "SNOW")
-        assert "Wanderer, ŘICKJÆMES" in i.followup.send.call_args.args[0]
+        kwargs = i.followup.send.call_args.kwargs
+        assert "not registered here:** 2 (full list below)" in i.followup.send.call_args.args[0]
+        assert kwargs["embed"].description == "- Wanderer\n- ŘICKJÆMES"
         assert not i.followup.send.call_args.kwargs.get("ephemeral")  # posted publicly
         with pytest.raises(BotError):
             await cog.rostercheck.callback(cog, env.interaction(FakeMember(env.guild, 399)), "SNOW")

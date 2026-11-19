@@ -2,6 +2,7 @@
 import copy
 
 import aiosqlite
+import discord
 import pytest
 
 from bot import checkers
@@ -280,5 +281,32 @@ def test_roster_and_rostercheck_post_publicly(bnet):
         assert await view.interaction_check(other) is False
         assert other.response.send_message.call_args.kwargs["ephemeral"] is True
         assert await view.interaction_check(owner) is True
+
+    run(go())
+
+
+def test_rostercheck_lists_every_unregistered_name_with_pages(bnet):
+    from bot.cogs.players import RosterView
+
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        bnet.body["members"] = [member(f"Hero{n:03d}", "Test") for n in range(75)]
+        i = env.interaction(env.admin)
+        await cog.rostercheck.callback(cog, i, "Wardens")
+        kwargs = i.followup.send.call_args.kwargs
+        text = i.followup.send.call_args.args[0]
+        assert "not registered here:** 75 (full list below)" in text and "Hero000" not in text
+        view = kwargs["view"]
+        assert isinstance(view, RosterView) and view.pages == 3 and view.owner_id == env.admin.id
+        assert kwargs["embed"].description.split("\n")[0] == "- Hero000 Test"
+        assert "75 player(s) · page 1 of 3" == kwargs["embed"].footer.text
+
+        # A short list fits on one page: no buttons.
+        bnet.body["members"] = [member(f"Hero{n:03d}", "Test") for n in range(5)]
+        checkers.clear_cache()
+        i = env.interaction(env.admin)
+        await cog.rostercheck.callback(cog, i, "Wardens")
+        assert i.followup.send.call_args.kwargs["view"] is discord.utils.MISSING
 
     run(go())

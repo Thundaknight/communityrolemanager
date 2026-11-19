@@ -101,7 +101,7 @@ Once linked:
   failed. It never approves anyone; an officer still decides.
 - **Daily check** (16:00 UTC by default) compares the guild's role holders, the bot's roster and
   the stfc.pro member list, and posts only mismatches to the guild's officer channel.
-- **`/rostercheck guild`** runs the same comparison on demand, posted publicly in the channel, and also names alliance
+- **`/rostercheck guild`** runs the same comparison on demand, posted publicly in the channel, and also lists alliance
   members who haven't registered.
 
 Names are matched ignoring letter case and a leading tag, so `[SNOW]StarlordThunder` matches
