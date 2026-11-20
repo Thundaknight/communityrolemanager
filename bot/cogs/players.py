@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..checkers import check_player, get_checker
+from ..tenure import guild_tenure
 from ..common import (
     LEVEL_LABEL,
     BotError,
@@ -416,9 +417,11 @@ class Players(commands.Cog):
             for e, is_alt in shown:
                 who = f"<@{e['user_id']}> · " if member is None else ""
                 tag = " **(alt)**" if is_alt else ""
+                length = await guild_tenure(bot.db, e["guild_id"], e["ingame_name"])
+                time_in_guild = f" · in the guild {length}" if length else ""
                 lines.append(
                     f"- {who}**{e['guild_name']}** ({e['game_name']}): "
-                    f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}{tag}"
+                    f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}{tag}{time_in_guild}"
                 )
             more = f"\n…and {len(entries) - len(shown)} more. Narrow the search." if len(entries) > len(shown) else ""
             text = head + "\n" + "\n".join(lines) + more

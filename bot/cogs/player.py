@@ -19,6 +19,7 @@ from discord.ext import commands
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
 from ..checkers.wowforever import CharacterCard, CharacterUnavailable, MIN_PROFILE_LEVEL, armory_url, rank_title
 from ..common import BotError
+from ..tenure import guild_tenure
 
 log = logging.getLogger("rolebot")
 
@@ -42,7 +43,7 @@ def number(value: Optional[int]) -> str:
     return "unknown" if value is None else f"{value:,}"
 
 
-def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "") -> discord.Embed:
+def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "", tenure: str = "") -> discord.Embed:
     horde = card.faction.casefold() == "horde"
     alliance = card.faction.casefold() == "alliance"
     flag = "🔴" if horde else "🔵" if alliance else "🏳️"
@@ -54,6 +55,8 @@ def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "
     embed.add_field(name="⭐ Level", value=str(card.level), inline=True)
     embed.add_field(name="🧬 Race", value=card.race, inline=True)
     embed.add_field(name="🎓 Class", value=card.class_name, inline=True)
+    if tenure:
+        embed.add_field(name="📅 Time in the guild", value=tenure, inline=False)
     if card.professions:
         lines = [
             f"🛠️ {name}: {skill}/{top}" if skill is not None and top else f"🛠️ {name}"
@@ -207,7 +210,8 @@ class PlayerStats(commands.GroupCog, group_name="player", group_description="Loo
 
         note = f"\nAlt of <@{alt_of}>" if alt_of else ""
         region = guild["ingame_link"].split(":", 1)[0]
-        return build_embed(card, roster.label.rsplit(" [", 1)[0], region, note)
+        tenure = await guild_tenure(self.bot.db, guild["id"], name, entry.key)
+        return build_embed(card, roster.label.rsplit(" [", 1)[0], region, note, tenure)
 
 
 async def setup(bot):

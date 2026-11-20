@@ -310,3 +310,52 @@ def test_rostercheck_lists_every_unregistered_name_with_pages(bnet):
         assert i.followup.send.call_args.kwargs["view"] is discord.utils.MISSING
 
     run(go())
+
+
+def test_departures_say_how_long_they_were_in_the_guild(bnet, monkeypatch):
+    import datetime
+
+    from bot.cogs import rostercheck
+
+    day = {"now": datetime.date(2026, 11, 1)}
+    monkeypatch.setattr(rostercheck, "_today", lambda: day["now"])
+
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await cog.run_all()                                   # 11-01: baseline, three characters already there
+
+        day["now"] = datetime.date(2026, 11, 11)
+        bnet.body["members"].append(member("Arthas", "Menethil", level=21))
+        await cog.run_all()                                   # 11-11: Arthas joins (we saw it happen)
+
+        day["now"] = datetime.date(2026, 11, 14)
+        bnet.body["members"].append(member("Sylvanas", "Windrunner", level=10))
+        await cog.run_all()                                   # 11-14: Sylvanas joins
+
+        day["now"] = datetime.date(2026, 11, 14)
+        bnet.body["members"] = [m for m in bnet.body["members"] if m["character"]["name"] not in ("Jaina", "Arthas", "Sylvanas")]
+        await cog.run_all()                                   # same day: Sylvanas left within hours
+        day["now"] = datetime.date(2026, 11, 21)
+        await cog.run_all()                                   # nothing new; the earlier report was the same day
+
+        posts = left_posts(env)
+        # 11-14 run (Sylvanas joined): arrival only. Then the departures report.
+        leave = [t for t in posts if "No longer in the guild" in t][0]
+        assert "- Jaina Proudmoore (level 44), <@301>, in the guild at least 13 days (tracked since 2026-11-01)" in leave
+        assert "- Arthas Menethil (level 21), not registered here, in the guild 3 days" in leave
+        assert "- Sylvanas Windrunner (level 10), not registered here, in the guild under a day" in leave
+
+    run(go())
+
+
+def test_tenure_text_wording():
+    import datetime
+
+    from bot.cogs.rostercheck import tenure_text
+
+    today = datetime.date(2026, 12, 1)
+    assert tenure_text({"first_seen": "2026-11-30", "joined_seen": True}, today) == "in the guild 1 day"
+    assert tenure_text({"first_seen": "2026-09-01", "joined_seen": True}, today) == "in the guild 3 months"
+    assert tenure_text({"first_seen": "2026-11-20"}, today) == "in the guild at least 11 days (tracked since 2026-11-20)"
+    assert tenure_text({}, today) == ""

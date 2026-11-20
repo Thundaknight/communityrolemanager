@@ -309,3 +309,40 @@ def test_stats_channel_limit():
         assert "embed" in i.followup.send.call_args.kwargs
 
     run(go())
+
+
+def test_time_in_guild_on_card_and_whois(monkeypatch):
+    import datetime
+
+    from bot import tenure
+    from bot.cogs.rostercheck import RosterCheck
+
+    async def go():
+        env, row, users = await world()
+        env.bot.guilds = [env.guild]
+        day = {"now": datetime.date(2026, 11, 1)}
+        monkeypatch.setattr("bot.cogs.rostercheck._today", lambda: day["now"])
+        monkeypatch.setattr(tenure, "today", lambda: day["now"])
+        cog, whois = PlayerStats(env.bot), Players(env.bot)
+
+        # Before any daily check there is no snapshot, so nothing is shown.
+        i = env.interaction(users[301])
+        await cog.stats.callback(cog, i, users[300], None)
+        assert "📅 Time in the guild" not in card_text(i)[1]
+
+        await RosterCheck(env.bot).run_all()                  # 11-01: baseline
+        i = env.interaction(users[301])
+        await cog.stats.callback(cog, i, users[300], None)
+        assert card_text(i)[1]["📅 Time in the guild"] == "since tracking began (2026-11-01)"
+
+        day["now"] = datetime.date(2026, 11, 14)
+        i = env.interaction(users[301])
+        await cog.stats.callback(cog, i, users[300], None)
+        assert card_text(i)[1]["📅 Time in the guild"] == "at least 13 days (tracked since 2026-11-01)"
+
+        i = env.interaction(env.admin)
+        await whois.whois.callback(whois, i, users[301])
+        assert "Jaina Proudmoore" in i.response.send_message.call_args.args[0]
+        assert "· in the guild at least 13 days (tracked since 2026-11-01)" in i.response.send_message.call_args.args[0]
+
+    run(go())
