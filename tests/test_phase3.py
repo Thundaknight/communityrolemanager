@@ -235,7 +235,9 @@ def test_whois_search_by_ingame_name_and_alts():
         assert "No registered player" in said(i)
         i = env.interaction(env.admin)
         await players.whois.callback(players, i, None, "StarAlt")
-        assert "StarAlt" in said(i) and "(alt)" in said(i) and "StarKirk" not in said(i)
+        # Searching by an alt's name also lists the player's other characters in that game: here, the main.
+        assert "StarAlt" in said(i) and "(alt)" in said(i)
+        assert "**Other STFC characters of <@300>:**\n- **SNOW** (STFC): StarKirk" in said(i)
         with pytest.raises(BotError):  # needs exactly one of member / ingame_name
             await players.whois.callback(players, env.interaction(env.admin), None, None)
 
@@ -314,5 +316,45 @@ def test_addplayer_send_welcome_option_and_rewelcome():
         with pytest.raises(BotError):
             await players.rewelcome.callback(players, env.interaction(env.admin), "SNOW", kirk)
         assert len(welcome.sent) == 2
+
+    run(go())
+
+
+def test_whois_by_name_lists_the_players_other_characters_in_that_game():
+    async def go():
+        env = await Env().start()
+        snow = await setup_guild(env, "Wardens", game="WoW")
+        rebels = await setup_guild(env, "Rebels", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        players = Players(env.bot)
+        thunder, other = FakeMember(env.guild, 300), FakeMember(env.guild, 301)
+        add = lambda name, guild, who: players.addplayer.callback(players, env.interaction(env.admin), name, guild, who, None)
+        await add("Crysania Storm", "Wardens", thunder)
+        await add("Thunder Lowbie", "Rebels", thunder)           # same person, a different game
+        await add("Someone Else", "Wardens", other)
+        await env.db.add_alt(SERVER, snow["id"], thunder.id, "Alt One", {}, env.admin.id)
+        await env.db.add_alt(SERVER, snow["id"], thunder.id, "Alt Two", {}, env.admin.id)
+        await env.db.add_alt(SERVER, snow["id"], other.id, "Not Mine", {}, env.admin.id)
+
+        i = env.interaction(env.admin)
+        await players.whois.callback(players, i, None, "Crysania Storm")
+        text = said(i)
+        assert "Players matching **Crysania Storm**:\n- <@300> · **Wardens**" in text
+        assert "**Other WoW characters of <@300>:**" in text
+        assert "Alt One" in text and "Alt Two" in text
+        assert text.count("(alt)") == 2
+        assert "Thunder Lowbie" not in text                      # a different game is left out
+        assert "Someone Else" not in text and "Not Mine" not in text  # other players are left out
+
+        # A plain member of another guild doesn't get the other guild's characters.
+        rebel = FakeMember(env.guild, 310)
+        await add("Rebel Pilot", "Rebels", rebel)
+        i = env.interaction(rebel)
+        await players.whois.callback(players, i, None, "Thunder Lowbie")
+        assert "Thunder Lowbie" in said(i) and "characters of" not in said(i) and "Alt One" not in said(i)
+
+        # Nothing extra when the player has no other characters in the game.
+        i = env.interaction(env.admin)
+        await players.whois.callback(players, i, None, "Someone Else")
+        assert "Not Mine" in said(i) and "**Other WoW characters of <@301>:**" in said(i)
 
     run(go())

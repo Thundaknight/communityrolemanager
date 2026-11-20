@@ -409,22 +409,39 @@ class Players(commands.Cog):
         if visible is not None:
             entries = [(e, alt) for e, alt in entries if e["guild_id"] in visible]
         entries.sort(key=lambda t: (t[0]["game_name"].lower(), t[0]["guild_name"].lower(), t[1], t[0]["ingame_name"].lower()))
+        async def render(e, is_alt: bool, show_who: bool) -> str:
+            who = f"<@{e['user_id']}> · " if show_who else ""
+            tag = " **(alt)**" if is_alt else ""
+            length = await guild_tenure(bot.db, e["guild_id"], e["ingame_name"])
+            time_in_guild = f" · in the guild {length}" if length else ""
+            return (
+                f"- {who}**{e['guild_name']}** ({e['game_name']}): "
+                f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}{tag}{time_in_guild}"
+            )
+
         if not entries:
             text = empty
         else:
             shown = entries[:25]
-            lines = []
-            for e, is_alt in shown:
-                who = f"<@{e['user_id']}> · " if member is None else ""
-                tag = " **(alt)**" if is_alt else ""
-                length = await guild_tenure(bot.db, e["guild_id"], e["ingame_name"])
-                time_in_guild = f" · in the guild {length}" if length else ""
-                lines.append(
-                    f"- {who}**{e['guild_name']}** ({e['game_name']}): "
-                    f"{discord.utils.escape_markdown(e['ingame_name'])}{describe_extra(e['extra'])}{tag}{time_in_guild}"
-                )
+            lines = [await render(e, is_alt, member is None) for e, is_alt in shown]
             more = f"\n…and {len(entries) - len(shown)} more. Narrow the search." if len(entries) > len(shown) else ""
             text = head + "\n" + "\n".join(lines) + more
+            if member is None:
+                # Searching by in-game name: also list that player's other characters in the same game.
+                seen = {(is_alt, e["guild_id"], e["ingame_name"].casefold()) for e, is_alt in shown}
+                for user_id, game in sorted({(e["user_id"], e["game_name"]) for e, _ in shown}):
+                    rows = [(m, False) for m in await bot.db.memberships_of_user(interaction.guild_id, user_id)]
+                    rows += [(a, True) for a in await bot.db.alts_of_user(interaction.guild_id, user_id)]
+                    others = [
+                        (e, is_alt) for e, is_alt in rows
+                        if e["game_name"] == game
+                        and (is_alt, e["guild_id"], e["ingame_name"].casefold()) not in seen
+                        and (visible is None or e["guild_id"] in visible)
+                    ]
+                    others.sort(key=lambda t: (t[1], t[0]["ingame_name"].lower()))
+                    if others:
+                        text += f"\n**Other {game} characters of <@{user_id}>:**\n"
+                        text += "\n".join([await render(e, is_alt, False) for e, is_alt in others[:25]])
         await interaction.response.send_message(text[:1990], allowed_mentions=discord.AllowedMentions.none())
 
     # ---- /linkname -------------------------------------------------------
