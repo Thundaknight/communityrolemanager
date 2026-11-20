@@ -359,3 +359,24 @@ def test_tenure_text_wording():
     assert tenure_text({"first_seen": "2026-09-01", "joined_seen": True}, today) == "in the guild 3 months"
     assert tenure_text({"first_seen": "2026-11-20"}, today) == "in the guild at least 11 days (tracked since 2026-11-20)"
     assert tenure_text({}, today) == ""
+
+
+def test_lookup_baseline_follows_the_daily_check_rules(bnet):
+    from bot.tenure import guild_tenure
+
+    async def go():
+        env = await Env().start()
+        row, cog = await start(env)
+        await env.db.update_guild(row["id"], daily_check_enabled=0)
+        assert await guild_tenure(env.db, row["id"], "Jaina Proudmoore") == ""
+        assert await env.db.get_snapshot(row["id"]) is None          # switched off: no snapshot
+
+        await env.db.update_guild(row["id"], daily_check_enabled=1)
+        assert (await guild_tenure(env.db, row["id"], "Jaina Proudmoore")).startswith("since tracking began")
+        assert await guild_tenure(env.db, row["id"], "Nobody Here") == ""   # not in the guild: nothing
+
+        other = await setup_guild(env, "SNOW", roles=(11, 21, 31), channels=(50, 51, 52), game="Other")
+        assert await guild_tenure(env.db, other["id"], "Anyone") == ""
+        assert await env.db.get_snapshot(other["id"]) is None        # game without tracking
+
+    run(go())

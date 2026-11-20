@@ -23,7 +23,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from ..checkers import CheckError, Roster, get_checker, get_roster, normalize_name
-from ..tenure import tenure_text, today as _today
+from ..tenure import build_snapshot, snapshot_of, tenure_text, today as _today
 from .players import RosterView
 from ..common import BotError, guild_autocomplete, is_officer_or_admin, require_guild
 
@@ -114,29 +114,6 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
 
 
 # ---- who left the game guild ---------------------------------------------------
-def snapshot_of(roster: Roster) -> list[dict]:
-    return [{"name": e.name, "key": e.key, "level": e.level} for e in roster.entries]
-
-
-def build_snapshot(roster: Roster, old: list[dict], today: datetime.date, fallback_seen: str) -> list[dict]:
-    """Today's snapshot. Each character keeps the date it was first seen in the guild. `joined_seen` is True
-    when we watched it join (it appeared after tracking began), False when it was already there at the first
-    snapshot, so its real time in the guild is longer than we can say."""
-    by_key = {(o.get("key") or "").casefold(): o for o in old if o.get("key")}
-    by_name = {normalize_name(o.get("name", "")): o for o in old}
-    entries = []
-    for d in snapshot_of(roster):
-        prev = (by_key.get((d["key"] or "").casefold()) if d["key"] else None) or by_name.get(normalize_name(d["name"]))
-        if prev is not None:
-            d["first_seen"] = prev.get("first_seen") or fallback_seen
-            d["joined_seen"] = bool(prev.get("joined_seen"))
-        else:
-            d["first_seen"] = today.isoformat()
-            d["joined_seen"] = bool(old)   # an empty `old` means this is the first snapshot
-        entries.append(d)
-    return entries
-
-
 def find_departures(previous: list[dict], roster: Roster) -> list[dict]:
     """Characters in the previous snapshot who are no longer in the roster. A character still counts as
     present if either its game ID or its name matches, so a missing ID or a rename can't fake a departure."""

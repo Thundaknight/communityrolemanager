@@ -325,15 +325,14 @@ def test_time_in_guild_on_card_and_whois(monkeypatch):
         monkeypatch.setattr(tenure, "today", lambda: day["now"])
         cog, whois = PlayerStats(env.bot), Players(env.bot)
 
-        # Before any daily check there is no snapshot, so nothing is shown.
-        i = env.interaction(users[301])
-        await cog.stats.callback(cog, i, users[300], None)
-        assert "📅 Time in the guild" not in card_text(i)[1]
-
-        await RosterCheck(env.bot).run_all()                  # 11-01: baseline
+        # No daily check has run yet, so the first lookup takes the baseline itself.
+        assert await env.db.get_snapshot(row["id"]) is None
         i = env.interaction(users[301])
         await cog.stats.callback(cog, i, users[300], None)
         assert card_text(i)[1]["📅 Time in the guild"] == "since tracking began (2026-11-01)"
+        assert await env.db.get_snapshot(row["id"]) is not None
+
+        await RosterCheck(env.bot).run_all()                  # the daily run then compares against it, silently
 
         day["now"] = datetime.date(2026, 11, 14)
         i = env.interaction(users[301])
