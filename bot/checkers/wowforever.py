@@ -75,6 +75,10 @@ class CharacterCard:
     total_kills: Optional[int] = None
     creature_kills: Optional[int] = None
     pvp_rank: Optional[int] = None
+    # Current (not frozen at 60) values, worded and counted the way the level-60 record does it.
+    deaths: Optional[int] = None
+    deaths_bg_known: bool = False
+    quests: Optional[int] = None
     slug: str = ""
     ruleset: str = "normal"
     avatar: Optional[str] = None
@@ -423,6 +427,7 @@ class WowForeverChecker(Checker):
         media = body(3)
         if isinstance(media, dict):
             avatar = next((a.get("value") for a in media.get("assets") or [] if isinstance(a, dict) and a.get("key") == "avatar"), None)
+        deaths = parse_deaths(stats)
         pvp = body(4)
         pvp_rank = pvp.get("pvp_rank") if isinstance(pvp, dict) else None
         return CharacterCard(
@@ -436,6 +441,9 @@ class WowForeverChecker(Checker):
             total_kills=find_statistic(stats, "Total kills"),
             creature_kills=find_statistic(stats, "Creatures killed"),
             pvp_rank=pvp_rank if isinstance(pvp_rank, int) else None,
+            deaths=deaths.outside_battlegrounds,
+            deaths_bg_known=deaths.bg_known,
+            quests=find_statistic(stats, os.environ.get("QUESTS_STAT") or "Quests completed"),
             slug=slug,
             ruleset=_name(profile.get("ruleset")) or "normal",
             avatar=avatar,

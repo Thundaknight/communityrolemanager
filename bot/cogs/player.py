@@ -19,7 +19,7 @@ from discord.ext import commands
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
 from ..checkers.wowforever import CharacterCard, CharacterUnavailable, MIN_PROFILE_LEVEL, armory_url, rank_title
 from ..common import BotError
-from ..level60 import LEVEL_CAP, entry_key
+from ..level60 import LEVEL_CAP, entry_key, plural
 from ..tenure import guild_tenure
 
 log = logging.getLogger("rolebot")
@@ -44,36 +44,50 @@ def number(value: Optional[int]) -> str:
     return "unknown" if value is None else f"{value:,}"
 
 
-async def road_to_60(db, guild_id: int, entry, level: int) -> tuple[str, str]:
-    """(deaths text, quests text) for the "before 60" fields: the values frozen when the character
-    reached 60, with their place on both boards. Only characters seen reaching 60 have them."""
+async def road_to_60(db, guild_id: int, entry, card: CharacterCard) -> tuple[str, str, str]:
+    """(deaths, quests, honorable kills) texts for the "before 60" fields: the values frozen when the
+    character reached 60, with their place on each board. Only characters seen reaching 60 have them."""
     record = await db.get_level60(guild_id, entry_key(entry))
     if record is None:
-        text = (
-            "Not level 60 yet. Recorded when they reach it."
-            if level < LEVEL_CAP
+        # No frozen values to show, so show where they stand now, to compare with the boards.
+        why = (
+            "Not level 60 yet."
+            if card.level < LEVEL_CAP
             else "Not recorded: they were already 60 before tracking began."
         )
-        return text, text
+
+        def now(value: Optional[int], word: str, note: str = "") -> str:
+            return f"{why} Currently at: {'unknown' if value is None else plural(value, word)}{note if value is not None else ''}"
+
+        bg = " (not counting battlegrounds)" if card.deaths_bg_known else " (includes battleground deaths)"
+        return now(card.deaths, "death", bg), now(card.quests, "quest"), now(card.honorable_kills, "honorable kill")
     deaths_board = list(await db.level60_board(guild_id))
     rank = next((i for i, r in enumerate(deaths_board, start=1) if r["id"] == record["id"]), None)
     note = "(not counting battlegrounds)" if record["bg_known"] else "(includes battleground deaths)"
     deaths = f"**{record['deaths']:,}** {note}"
     if rank is not None:
         deaths += f"\n🏆 #{rank} of {len(deaths_board)} on the Hall of Fewest Deaths"
-    if record["quests"] is None:
-        return deaths, "unknown"
-    quest_board = list(await db.level60_quest_board(guild_id))
-    rank = next((i for i, r in enumerate(quest_board, start=1) if r["id"] == record["id"]), None)
-    quests = f"**{record['quests']:,}**"
-    if rank is not None:
-        quests += f"\n📜 #{rank} of {len(quest_board)} for most quests"
-    return deaths, quests
+    quests = "unknown"
+    if record["quests"] is not None:
+        quest_board = list(await db.level60_quest_board(guild_id))
+        rank = next((i for i, r in enumerate(quest_board, start=1) if r["id"] == record["id"]), None)
+        quests = f"**{record['quests']:,}**"
+        if rank is not None:
+            quests += f"\n📜 #{rank} of {len(quest_board)} for most quests"
+    # Characters recorded before honorable kills were tracked have no value, and it can't be rebuilt.
+    honor = "unknown (recorded before this was tracked)"
+    if record["honorable_kills"] is not None:
+        honor_board = list(await db.level60_honor_board(guild_id))
+        rank = next((i for i, r in enumerate(honor_board, start=1) if r["id"] == record["id"]), None)
+        honor = f"**{record['honorable_kills']:,}**"
+        if rank is not None:
+            honor += f"\n⚔️ #{rank} of {len(honor_board)} for most honorable kills"
+    return deaths, quests, honor
 
 
 def build_embed(
     card: CharacterCard, guild_name: str, region: str, note: str = "", tenure: str = "",
-    before_60: Optional[tuple[str, str]] = None,
+    before_60: Optional[tuple[str, str, str]] = None,
 ) -> discord.Embed:
     horde = card.faction.casefold() == "horde"
     alliance = card.faction.casefold() == "alliance"
@@ -109,6 +123,7 @@ def build_embed(
     if before_60 is not None:
         embed.add_field(name="☠️ Deaths before 60", value=before_60[0], inline=False)
         embed.add_field(name="📜 Quests Completed before 60", value=before_60[1], inline=False)
+        embed.add_field(name="⚔️ Honorable Kills before 60", value=before_60[2], inline=False)
     if card.slug:
         url = armory_url(region, card.ruleset, card.name)
         embed.add_field(name="🔗 Armory", value=f"[View {card.name} on the Armory]({url})", inline=False)
@@ -245,7 +260,7 @@ class PlayerStats(commands.GroupCog, group_name="player", group_description="Loo
         note = f"\nAlt of <@{alt_of}>" if alt_of else ""
         region = guild["ingame_link"].split(":", 1)[0]
         tenure = await guild_tenure(self.bot.db, guild["id"], name, entry.key)
-        before_60 = await road_to_60(self.bot.db, guild["id"], entry, card.level)
+        before_60 = await road_to_60(self.bot.db, guild["id"], entry, card)
         return build_embed(card, roster.label.rsplit(" [", 1)[0], region, note, tenure, before_60)
 
 

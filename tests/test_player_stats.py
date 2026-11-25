@@ -54,6 +54,10 @@ STATS = {
              {"name": "Honorable Kills", "statistics": [{"id": 3, "name": "Total Honorable Kills", "quantity": 158.0}]},
              {"name": "Creatures", "statistics": [{"id": 4, "name": "Creatures killed", "quantity": 2178.0}]},
          ]},
+        {"name": "Deaths", "statistics": [{"id": 5, "name": "Total deaths", "quantity": 16.0}]},
+        {"name": "Player vs. Player", "sub_categories": [
+            {"name": "Battlegrounds", "statistics": [{"id": 6, "name": "Deaths in Warsong Gulch", "quantity": 3.0}]}]},
+        {"name": "Quests", "statistics": [{"id": 7, "name": "Quests completed", "quantity": 450.0}]},
     ]
 }
 PROFS = {"primaries": [
@@ -353,9 +357,9 @@ def test_deaths_and_quests_before_60_with_ranks():
         cog = PlayerStats(env.bot)
         gid = row["id"]
         # Recorded when each character reached 60: Jaina fewest deaths, Thunder most quests.
-        await env.db.add_level60(gid, "jaina-proudmoore", "Jaina Proudmoore", 5, 700, True, 301, False, {})
-        await env.db.add_level60(gid, "thunder-starlord", "Thunder Starlord", 12, 800, False, 300, False, {})
-        await env.db.add_level60(gid, "someone-else", "Someone Else", 40, 100, True, None, False, {})
+        await env.db.add_level60(gid, "jaina-proudmoore", "Jaina Proudmoore", 5, 700, True, 301, False, {}, honorable_kills=900)
+        await env.db.add_level60(gid, "thunder-starlord", "Thunder Starlord", 12, 800, False, 300, False, {}, honorable_kills=300)
+        await env.db.add_level60(gid, "someone-else", "Someone Else", 40, 100, True, None, False, {}, honorable_kills=50)
 
         i = env.interaction(users[300])
         await cog.stats.callback(cog, i, None, None)
@@ -364,6 +368,16 @@ def test_deaths_and_quests_before_60_with_ranks():
             "**12** (includes battleground deaths)\n🏆 #2 of 3 on the Hall of Fewest Deaths"
         )
         assert f["📜 Quests Completed before 60"] == "**800**\n📜 #1 of 3 for most quests"
+        assert f["⚔️ Honorable Kills before 60"] == "**300**\n⚔️ #2 of 3 for most honorable kills"
+
+        # Recorded before honorable kills were tracked: no value, and no rank.
+        await env.db.add_level60(gid, "old-record", "Old Record", 70, 50, True, None, False, {})
+        i = env.interaction(users[300])
+        await env.db.conn.execute("UPDATE level60 SET honorable_kills = NULL WHERE char_key = 'thunder-starlord'")
+        await env.db.conn.commit()
+        await cog.stats.callback(cog, i, None, None)
+        _, f = card_text(i)
+        assert f["⚔️ Honorable Kills before 60"] == "unknown (recorded before this was tracked)"
 
     run(go())
 
@@ -373,17 +387,20 @@ def test_before_60_for_characters_without_a_record():
         env, row, users = await world()
         cog = PlayerStats(env.bot)
 
-        # Level 60 on the roster but never seen reaching it.
+        # Level 60 on the roster but never seen reaching it: their current values instead.
         i = env.interaction(users[300])
         await cog.stats.callback(cog, i, None, None)
         _, f = card_text(i)
-        assert f["☠️ Deaths before 60"] == "Not recorded: they were already 60 before tracking began."
-        assert f["📜 Quests Completed before 60"] == f["☠️ Deaths before 60"]
+        why = "Not recorded: they were already 60 before tracking began."
+        assert f["☠️ Deaths before 60"] == f"{why} Currently at: 13 deaths (not counting battlegrounds)"
+        assert f["📜 Quests Completed before 60"] == f"{why} Currently at: 450 quests"
+        assert f["⚔️ Honorable Kills before 60"] == f"{why} Currently at: 158 honorable kills"
 
         # Still levelling.
         i = env.interaction(users[301])
         await cog.stats.callback(cog, i, None, None)
         _, f = card_text(i)
-        assert f["☠️ Deaths before 60"] == "Not level 60 yet. Recorded when they reach it."
+        assert f["☠️ Deaths before 60"] == "Not level 60 yet. Currently at: 13 deaths (not counting battlegrounds)"
+        assert f["⚔️ Honorable Kills before 60"] == "Not level 60 yet. Currently at: 158 honorable kills"
 
     run(go())

@@ -478,12 +478,15 @@ Layout:
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
 
-### 2026-11-25 (`/player stats`: deaths and quests before 60)
-- Changed: `/player stats` now shows **Deaths before 60** and **Quests Completed before 60**, each with the
+### 2026-11-25 (`/player stats`: deaths, quests and honorable kills before 60)
+- Changed: `/player stats` now shows **Deaths before 60**, **Quests Completed before 60** and **Honorable Kills
+  before 60**, each with the
   character's place on its leaderboard (for example "#2 of 7 on the Hall of Fewest Deaths" and "#1 of 7 for
-  most quests"). These are the values frozen when the character reached 60, so they are the same numbers the
+  most quests" and "#2 of 7 for most honorable kills"). These are the values frozen when the character reached 60, so they are the same numbers the
   level-60 announcement, `/deathboard` and `/questboard` use. Characters still levelling show "Not level 60
-  yet"; characters who were already 60 when tracking began show "Not recorded". No setup steps beyond pull
+  yet. Currently at: 13 deaths" (and the same for quests and honorable kills) so they can compare with the boards;
+  characters who were already 60 when tracking began show "Not recorded: ..." plus their current values;
+  characters recorded before honorable kills were tracked show "unknown" for that one. No setup steps beyond pull
   and rebuild.
 
 ### 2026-11-25 (honorable kills)
