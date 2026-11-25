@@ -73,6 +73,7 @@ async def comlink_post(path: str, payload: dict) -> Optional[dict]:
 
 class SwgohChecker(Checker):
     key = "swgoh"
+    tracks_departures = True
     link_help = "Give the guild's ID (the code in its swgoh.gg address) or the 9-digit ally code of anyone in the guild."
 
     def __init__(self, post: Optional[Callable[[str, dict], Awaitable[Optional[dict]]]] = None):

@@ -101,6 +101,9 @@ Once linked:
   failed. It never approves anyone; an officer still decides.
 - **Daily check** (16:00 UTC by default) compares the guild's role holders, the bot's roster and
   the stfc.pro member list, and posts only mismatches to the guild's officer channel.
+- **Daily guild changes** (WoW: Forever, STFC and SWGOH): the daily check also saves the in-game roster
+  and, the next day, posts a second message listing who is new in the guild and who is no longer in it
+  (with how long they were in it), whether or not they are in Discord. Silent when nothing changed.
 - **`/rostercheck guild`** runs the same comparison on demand, posted publicly in the channel, and also lists alliance
   members who haven't registered.
 

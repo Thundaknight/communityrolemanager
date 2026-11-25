@@ -380,3 +380,53 @@ def test_lookup_baseline_follows_the_daily_check_rules(bnet):
         assert await env.db.get_snapshot(other["id"]) is None        # game without tracking
 
     run(go())
+
+
+def test_swgoh_guilds_report_joins_and_leaves_with_owners_by_ally_code(monkeypatch):
+    import copy
+
+    from bot.cogs.applications import ApproveButton
+    from bot.checkers.swgoh import SwgohChecker
+
+    from .test_phase2 import APPS, apply
+    from .test_phase5 import GUILD_ID, MEMBERS, Comlink
+
+    async def go():
+        env = await Env().start()
+        row = await setup_guild(env, "Rogue", game="SWGOH")
+        await env.db.update_guild(row["id"], ingame_link=GUILD_ID)
+        env.bot.guilds = [env.guild]
+        fake = Comlink()
+        members = copy.deepcopy(MEMBERS)
+        base = fake.__call__
+
+        async def post(path, payload):
+            out = await base(path, payload)
+            if path == "/guild" and out is not None:
+                out = dict(out, member=members)
+            return out
+        checker = checkers.CHECKERS["swgoh"]
+        checkers.clear_cache()
+        monkeypatch.setattr(checker, "_post", post)
+        monkeypatch.setattr(checker, "_player_ids", {})
+        cog = RosterCheck(env.bot)
+
+        # Kidori registers under a nickname, with an ally code: the ally code is what ties them to Discord.
+        kidori = FakeMember(env.guild, 300)
+        _, app = await apply(env, await env.db.get_guild(SERVER, "Rogue"), kidori, "Kid", "596-966-614")
+        await ApproveButton(app["id"]).callback(env.interaction(env.admin))
+
+        await cog.run_all()                                   # baseline, silent
+        assert left_posts(env) == []
+
+        members[:] = [m for m in members if m["playerName"] != "Kidori"]   # Kidori leaves the game guild
+        members.append({"playerId": "eeeeeeeeeeeeeeeeeeeeee", "playerName": "Leia", "playerLevel": 80,
+                        "memberLevel": 2, "galacticPower": "3000000"})
+        checkers.clear_cache()
+        await cog.run_all()
+        texts = [t for t, _ in env.guild.channel(OFFICERS).sent if t.startswith("**Daily guild changes")]
+        assert len(texts) == 1
+        assert "**New in the guild in game (1)**\n- Leia (level 80), not registered here" in texts[0]
+        assert "- Kidori (level 85), <@300>, in the guild since tracking began" in texts[0]   # owner found by ally code
+
+    run(go())

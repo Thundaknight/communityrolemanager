@@ -128,12 +128,13 @@ def find_departures(previous: list[dict], roster: Roster) -> list[dict]:
     return sorted(gone, key=lambda o: o.get("name", "").casefold())
 
 
-def find_arrivals(previous: list[dict], roster: Roster) -> list[dict]:
-    """Characters in today's roster who weren't in the previous snapshot (same ID-or-name rule as above)."""
+def find_arrivals(previous: list[dict], roster: Roster, current: Optional[list[dict]] = None) -> list[dict]:
+    """Characters in today's roster who weren't in the previous snapshot (same ID-or-name rule as above).
+    `current` is today's snapshot entries when the caller already built them (they carry owners)."""
     keys = {(o.get("key") or "").casefold() for o in previous} - {""}
     names = {normalize_name(o.get("name", "")) for o in previous}
     new = [
-        d for d in snapshot_of(roster)
+        d for d in (current if current is not None else snapshot_of(roster))
         if not ((d["key"] and d["key"].casefold() in keys) or normalize_name(d["name"]) in names)
     ]
     return sorted(new, key=lambda d: d["name"].casefold())
@@ -155,7 +156,10 @@ def _change_lines(heading: str, people: list[dict], owners: dict, today: Optiona
     lines = [f"**{heading} ({len(people)})**"]
     for old in people[:MAX_LISTED]:
         name = old.get("name", "?")
-        owner = owners.get(normalize_name(name)) or owners.get((old.get("key") or "").casefold())
+        saved = old.get("owner")   # recorded when the character was last in the roster
+        owner = tuple(saved) if saved else (
+            owners.get(normalize_name(name)) or owners.get((old.get("key") or "").casefold())
+        )
         text = f"- {esc(name)}"
         if old.get("level"):
             text += f" (level {old['level']})"
@@ -304,13 +308,17 @@ class RosterCheck(commands.Cog):
 
         today = _today()
         previous = await self.bot.db.get_snapshot(full["id"])
+        fallback = previous["taken_at"][:10] if previous is not None else today.isoformat()
+        owners_now = await self._owner_map(checker, full, api)
+        current = build_snapshot(api, [], today, fallback, owners_now)
         departed: list[dict] = []
         arrivals: list[dict] = []
         old_entries: list[dict] = []
         if previous is not None and previous["link"] == full["ingame_link"]:
             old_entries = json.loads(previous["entries"])
             departed = find_departures(old_entries, api)
-            arrivals = find_arrivals(old_entries, api)
+            arrivals = find_arrivals(old_entries, api, current)
+            current = build_snapshot(api, old_entries, today, fallback, owners_now)
         posted = 0
         if departed or arrivals:
             owners = await registered_owners(self.bot, full)
@@ -325,11 +333,25 @@ class RosterCheck(commands.Cog):
                 # Keep the old snapshot so tomorrow's run reports the same changes again.
                 log.warning("Could not post guild changes for %s: %s", full["name"], exc)
                 return 0
-        fallback = previous["taken_at"][:10] if previous is not None else today.isoformat()
-        await self.bot.db.save_snapshot(
-            full["id"], full["ingame_link"], build_snapshot(api, old_entries, today, fallback)
-        )
+        await self.bot.db.save_snapshot(full["id"], full["ingame_link"], current)
         return posted
+
+    async def _owner_map(self, checker, full, api: Roster) -> dict:
+        """id(roster entry) -> (discord user id, is alt), found the way the roster comparison finds players
+        (so SWGOH members are matched by ally code, not by whatever name they registered under)."""
+        owners: dict = {}
+        try:
+            members = await self.bot.db.list_members(full["id"])
+            alts = await self.bot.db.list_alts(full["id"])
+            await checker.prepare(api, [m["ingame_name"] for m in members] + [a["ingame_name"] for a in alts])
+            for rows, is_alt in ((members, False), (alts, True)):
+                for r in rows:
+                    entry = await checker.find(api, r["ingame_name"], json.loads(r["extra"] or "{}"))
+                    if entry is not None:
+                        owners[id(entry)] = (r["user_id"], is_alt)
+        except Exception:  # without owners the report falls back to matching registered names
+            log.warning("Could not match registered players for the guild change report of %s", full["name"])
+        return owners
 
     @app_commands.guild_only()
     @app_commands.command(name="rostercheck", description="Compare a guild's role, roster and in-game roster now")

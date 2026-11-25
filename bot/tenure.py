@@ -22,14 +22,21 @@ def snapshot_of(roster: Roster) -> list[dict]:
     return [{"name": e.name, "key": e.key, "level": e.level} for e in roster.entries]
 
 
-def build_snapshot(roster: Roster, old: list[dict], today: datetime.date, fallback_seen: str) -> list[dict]:
+def build_snapshot(
+    roster: Roster, old: list[dict], today: datetime.date, fallback_seen: str, owners: Optional[dict] = None,
+) -> list[dict]:
     """Today's snapshot. Each character keeps the date it was first seen in the guild. `joined_seen` is True
     when we watched it join (it appeared after tracking began), False when it was already there at the first
-    snapshot, so its real time in the guild is longer than we can say."""
+    snapshot, so its real time in the guild is longer than we can say. `owners` maps id(roster entry) to
+    (discord user id, is alt) for registered characters; it is stored so a later report can still name the
+    owner of someone who has since left the game guild."""
     by_key = {(o.get("key") or "").casefold(): o for o in old if o.get("key")}
     by_name = {normalize_name(o.get("name", "")): o for o in old}
     entries = []
-    for d in snapshot_of(roster):
+    for entry, d in zip(roster.entries, snapshot_of(roster)):
+        owner = (owners or {}).get(id(entry))
+        if owner:
+            d["owner"] = [owner[0], bool(owner[1])]
         prev = (by_key.get((d["key"] or "").casefold()) if d["key"] else None) or by_name.get(normalize_name(d["name"]))
         if prev is not None:
             d["first_seen"] = prev.get("first_seen") or fallback_seen
