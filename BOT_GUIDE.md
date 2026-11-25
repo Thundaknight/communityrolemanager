@@ -41,7 +41,7 @@ update any section the change affects.**
 | **Alts** | Players can register extra characters under their main. Alts show in rosters and lookups and are removed with the main. |
 | **Lookups** | `/whois` by member or in-game name (mains and alts), `/mynames` for your own registrations, `/player stats` character cards for WoW: Forever. |
 | **Roster checks** | Every application shows whether the character is really in the in-game guild. `/rostercheck` compares Discord roles, the bot's roster and the in-game roster on demand. |
-| **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard` shows the full ranking. |
+| **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard` and `/questboard` show the full rankings. |
 | **Daily checks** | Once a day, posts mismatches to each guild's officer channel, and (STFC, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
@@ -234,7 +234,7 @@ Leave it empty for STFC and EVE.
 | --- | --- |
 | `/config auditlog channel` | Channel where every bot action is logged. |
 | `/config adminrole [role]` | Extra role that counts as bot admin; empty clears it. Only Manage Server holders can change it. |
-| `/config statschannel [channel]` | Limit `/player stats` and `/deathboard` to one channel; empty allows any channel. |
+| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard` and `/questboard` to one channel; empty allows any channel. |
 | `/config show` | Show the current settings. |
 
 ### Games: `/game` (Admin)
@@ -298,6 +298,7 @@ Leave it empty for STFC and EVE.
 | `/whois member` or `/whois ingame_name` | Anyone in the guild; Admin sees all | Look up a member, or search by part of an in-game name (mains and alts; alts marked). A name search also lists that player's other characters in the same game. Shows time in the in-game guild when tracked. Public; limited to guilds you belong to. |
 | `/player stats [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Character card: level, race, class, primary professions, kills, time in the guild, Armory link. Neither option = yourself. Only current in-game members level 10+. Public card, private errors. Limited to the stats channel if set. |
 | `/deathboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | The Hall of Fewest Deaths: everyone who reached level 60 while the bot was watching, fewest deaths first (deaths outside battlegrounds, frozen at level 60; equal deaths: whoever got there first ranks higher). 20 per page with Previous/Next. Posted publicly. `guild` only needed if you are in more than one WoW: Forever guild. Limited to the same channel as `/player stats` if `/config statschannel` is set |
+| `/questboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | Who completed the most quests by level 60, most first (quest count frozen at level 60; equal counts: whoever got there first ranks higher). Shows only the top three, plus your own character(s) if you are further down (no paging). Posted publicly, same channel limit as `/deathboard` |
 
 ### Buttons (not slash commands)
 
@@ -394,6 +395,7 @@ character's level.
   60s" with how far they are from the next place; the top three and the player's own spot; and a
   flavor line that depends on the result (first place, podium, mid-pack, last place once 4 or more are
   ranked). The player is pinged if registered and still in the server; an alt pings its owner.
+- **Quest ranking:** the post also shows where they stand on a most-quests board (top three plus their own spot), counted when the character reached 60; equal counts: first to 60 ranks higher. A character with no quest count is left off that board. `/questboard` shows the top three plus the person running it.
 - **Ranking:** fewest deaths first, counted at the moment the character reached 60. Equal deaths: the
   one who got there first ranks higher. Alts are ranked as separate characters. Players who later
   leave the guild stay on the board. `/deathboard` shows the whole list.
@@ -473,6 +475,14 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-11-25
+- New: quests leaderboard. The level-60 announcement's "Quests completed" section now shows the player's
+  place on a most-quests board (top three plus their own spot). New command `/questboard [guild]` shows
+  only the top three plus the person running it if they are lower down (their main and any alts), posted
+  publicly with the same `/config statschannel` limit as `/deathboard`.
+  Deaths and quests were already stored when each character reached 60, so characters announced before
+  this update are already on the quest board. No setup steps beyond pull and rebuild.
 
 ### 2026-11-24 (level-60 announcements)
 - New: level-60 announcements. Every 15 minutes the bot scans each linked WoW: Forever guild that has a

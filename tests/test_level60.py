@@ -17,7 +17,8 @@ from bot.cogs.players import Players
 from bot.cogs.settings import ConfigCog
 from bot.common import BotError
 from bot.level60 import (
-    FLAVOR, board_lines, build_announcement, deathboard_lines, find_new_sixties, flavor_line, levels_of, standing_text, tier,
+    FLAVOR, board_lines, build_announcement, deathboard_lines, find_new_sixties, flavor_line, levels_of,
+    questboard_summary, quest_standing_text, standing_text, tier,
 )
 
 from .test_phase1 import SERVER, Env, FakeMember, run
@@ -113,7 +114,7 @@ class Row(dict):
 
 
 def board_row(name, deaths, is_alt=False, bg_known=True, quests=300, uid=None, **info):
-    return Row(id=len(name), ingame_name=name, deaths=deaths, is_alt=int(is_alt), bg_known=int(bg_known), quests=quests,
+    return Row(id=sum(map(ord, name)), ingame_name=name, deaths=deaths, is_alt=int(is_alt), bg_known=int(bg_known), quests=quests,
                user_id=uid, info=json.dumps({"race": "Undead", "class": "Priest", "faction": "Horde", **info}))
 
 
@@ -180,7 +181,7 @@ def test_announcement_layout():
     assert "☠️ Deaths on the way up\n**45** (not counting battlegrounds)" in text
     assert "You're currently **#2** of **3** level 60s!\nJust 1 death behind Thunder (44)" in text
     assert "🥇 Thunder: 44\n🥈 Crysania Storm: 45\n🥉 Dark: 51" in text
-    assert "📜 Quests completed\n300" in text
+    assert "📜 Quests completed\n**300**" in text
     assert "*On the podium, with the leaders in sight.*" in text
     assert embed.footer.text == "Ranked by fewest deaths before 60 · The Arctic Academy"
     unsure = build_announcement([board_row("Solo", 9, bg_known=False)], 1, "G", _Pick(0))
@@ -255,7 +256,7 @@ def test_announcement_posts_to_the_welcome_channel_and_pings_registered_players(
         assert [u.id for u in kw["allowed_mentions"].users] == [300]
         text = embed_text(kw["embed"])
         assert "**38** (not counting battlegrounds)" in text      # 45 total - 7 in battlegrounds
-        assert "📜 Quests completed\n612" in text
+        assert "📜 Quests completed\n**612**" in text
         # The stranger isn't in Discord: announced, nobody pinged.
         content, kw = by_who["**Zed Stranger**"]
         assert content is None and kw["allowed_mentions"].users is False
@@ -476,5 +477,106 @@ def test_schema_v9_migrates_an_old_database(tmp_path):
         tables = {r[0] for r in await db._all("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"level_scans", "level60"} <= tables
         await db.close()
+
+    run(go())
+
+
+# ---- quests leaderboard ---------------------------------------------------------------------------
+def test_quest_standing_and_lines():
+    board = [board_row("Q1", 9, quests=900), board_row("Q2", 9, quests=850), board_row("Q3", 9, quests=700), board_row("Q4", 9, quests=100)]
+    assert quest_standing_text(board, 2) == "You're currently **#2** of **4** for most quests!\n50 quests behind Q1 (900)"
+    assert quest_standing_text(board, 1).endswith("50 quests ahead of Q2 (850)")
+    assert quest_standing_text([board_row("S", 1, quests=5)], 1) == "You're currently **#1** of **1** for most quests!"
+    assert board_lines(board, 4, "quests") == ["🥇 Q1: 900", "🥈 Q2: 850", "🥉 Q3: 700", "**#4** Q4: 100"]
+    assert questboard_summary(board[:2], None) == ["🥇 Q1 — 900 quests", "🥈 Q2 — 850 quests"]
+    tied = [board_row("T1", 1, quests=500), board_row("T2", 1, quests=500)]
+    assert "Tied with T1 (500), who got there first" in quest_standing_text(tied, 2)
+
+
+def test_questboard_summary_is_top_three_plus_the_caller():
+    board = [board_row(f"P{i}", 1, quests=1000 - i, uid=100 + i) for i in range(1, 9)]   # P1..P8, ranks 1..8
+    top = ["🥇 P1 — 999 quests", "🥈 P2 — 998 quests", "🥉 P3 — 997 quests"]
+    assert questboard_summary(board, 102) == top                                        # already in the top three
+    assert questboard_summary(board, 999) == top and questboard_summary(board, None) == top   # not on the board
+    assert questboard_summary(board, 104) == top + ["**#4** P4 — 996 quests"]           # no gap marker
+    assert questboard_summary(board, 107) == top + ["⋮", "**#7** P7 — 993 quests"]
+    board[7]["user_id"] = 107                                                           # an alt too: two spots
+    assert questboard_summary(board, 107) == top + ["⋮", "**#7** P7 — 993 quests", "**#8** P8 — 992 quests"]
+
+
+def test_announcement_includes_the_quest_board():
+    deaths = [board_row("Thunder", 44, quests=200), board_row("Crysania Storm", 45, quests=244), board_row("Dark", 51, quests=900)]
+    quests = sorted(deaths, key=lambda r: -r["quests"])
+    text = embed_text(build_announcement(deaths, 2, "G", _Pick(0), quests))
+    assert "You're currently **#2** of **3** for most quests!\n656 quests behind Dark (900)" in text
+    assert "🥇 Dark: 900\n🥈 Crysania Storm: 244\n🥉 Thunder: 200" in text
+    # Without a quest board only the count is shown, as before.
+    assert "📜 Quests completed\n**244**" in embed_text(build_announcement(deaths, 2, "G", _Pick(0)))
+
+
+def test_scan_stores_deaths_and_quests_and_ranks_both(bnet):
+    async def go():
+        bnet.add("Ann", "Climber", 59, deaths=45, bg=7, quests=612)
+        bnet.add("Bob", "Climber", 59, deaths=20, quests=900)
+        env, row, cog = await world(bnet)
+        await cog.scan_guild(env.guild, row["id"])
+        bnet.chars["ann-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        bnet.chars["bob-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        by_deaths = [(r["ingame_name"], r["deaths"], r["quests"]) for r in await env.db.level60_board(row["id"])]
+        assert by_deaths == [("Bob Climber", 20, 900), ("Ann Climber", 38, 612)]
+        by_quests = [r["ingame_name"] for r in await env.db.level60_quest_board(row["id"])]
+        assert by_quests == ["Bob Climber", "Ann Climber"]
+        await env.db.add_level60(row["id"], "noq", "No Quests", 1, None, True, None, False, {})   # unknown quest count
+        assert "No Quests" not in [r["ingame_name"] for r in await env.db.level60_quest_board(row["id"])]
+        last = embed_text(posts(env)[-1][1]["embed"])
+        assert "You're currently **#1** of **2** for most quests!\n288 quests ahead of Ann Climber (612)" in last
+
+    run(go())
+
+
+def test_questboard_command(bnet):
+    async def go():
+        env, row, cog, user = await board_world(bnet)
+        i = env.interaction(user)
+        await cog.questboard.callback(cog, i, None)
+        embed = i.response.send_message.call_args.kwargs["embed"]
+        assert "Most Quests Completed · Wardens" in embed.title
+        assert "most quests first" in embed.footer.text
+        assert i.response.send_message.call_args.kwargs.get("view") is None   # no paging: top three and you
+        assert len(embed.description.splitlines()) == 3                          # 25 on the board, only the top three shown
+        cfg = ConfigCog(env.bot)
+        channel = env.guild.channel(77)
+        env.guild.channels[77] = channel
+        await cfg.statschannel.callback(cfg, env.interaction(env.admin), channel)
+        j = env.interaction(user)
+        j.channel_id = 5
+        with pytest.raises(BotError, match="/questboard` in <#77>"):
+            await cog.questboard.callback(cog, j, None)
+
+    run(go())
+
+
+def test_questboard_shows_the_caller_when_not_in_the_top_three(bnet):
+    async def go():
+        env, row, cog = await world(bnet)
+        players = Players(env.bot)
+        user = FakeMember(env.guild, 300)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Ann", "Wardens", user, "Climber")
+        i = env.interaction(user)
+        await cog.questboard.callback(cog, i, None)
+        assert i.response.send_message.call_args.kwargs["embed"].description == "Nobody has reached level 60 since the bot started tracking."
+        for n, uid, q in (("A", None, 900), ("B", None, 800), ("C", None, 700), ("D", None, 600), ("Ann Climber", 300, 100)):
+            await env.db.add_level60(row["id"], n, n, 5, q, True, uid, False, {})
+        k = env.interaction(user)
+        await cog.questboard.callback(cog, k, None)
+        lines = k.response.send_message.call_args.kwargs["embed"].description.splitlines()
+        assert lines == ["🥇 A — 900 quests", "🥈 B — 800 quests", "🥉 C — 700 quests", "⋮", "**#5** Ann Climber — 100 quests"]
+        other = FakeMember(env.guild, 301)   # a viewer with no character on the board sees only the top three
+        await players.addplayer.callback(players, env.interaction(env.admin), "Zed", "Wardens", other, "Other")
+        m = env.interaction(other)
+        await cog.questboard.callback(cog, m, None)
+        assert len(m.response.send_message.call_args.kwargs["embed"].description.splitlines()) == 3
 
     run(go())

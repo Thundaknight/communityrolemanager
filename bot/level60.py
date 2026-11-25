@@ -101,15 +101,31 @@ def _name(row) -> str:
     return f"{text} (alt)" if row["is_alt"] else text
 
 
-def board_lines(board: Sequence, rank: int) -> list[str]:
-    """Top three, plus the player's own spot when they are lower down."""
-    lines = [f"{MEDALS[i]} {_name(r)}: {r['deaths']:,}" for i, r in enumerate(board[:3], start=1)]
+def board_lines(board: Sequence, rank: int, field: str = "deaths") -> list[str]:
+    """Top three, plus the player's own spot when they are lower down. `field` is the column ranked on."""
+    lines = [f"{MEDALS[i]} {_name(r)}: {r[field]:,}" for i, r in enumerate(board[:3], start=1)]
     if rank > 3:
         if rank > 4:
             lines.append("⋮")
         mine = board[rank - 1]
-        lines.append(f"**#{rank}** {_name(mine)}: {mine['deaths']:,}")
+        lines.append(f"**#{rank}** {_name(mine)}: {mine[field]:,}")
     return lines
+
+
+def quest_standing_text(board: Sequence, rank: int) -> str:
+    """Where a character stands on the most-quests board (`board` is sorted most quests first)."""
+    total = len(board)
+    me = board[rank - 1]
+    head = f"You're currently **#{rank}** of **{total}** for most quests!"
+    if total == 1:
+        return head
+    other = board[1] if rank == 1 else board[rank - 2]
+    who = f"{discord.utils.escape_markdown(other['ingame_name'])} ({other['quests']:,})"
+    gap = abs(me["quests"] - other["quests"])
+    if gap == 0:
+        return head + (f"\nTied with {who}, but you got there first" if rank == 1 else f"\nTied with {who}, who got there first")
+    just = "Just " if gap <= 10 else ""
+    return head + f"\n{just}{plural(gap, 'quest')} {'ahead of' if rank == 1 else 'behind'} {who}"
 
 
 def standing_text(board: Sequence, rank: int) -> str:
@@ -136,8 +152,10 @@ def standing_text(board: Sequence, rank: int) -> str:
 
 def build_announcement(
     board: Sequence, rank: int, guild_name: str, rng: Optional[random.Random] = None,
+    quest_board: Optional[Sequence] = None,
 ) -> discord.Embed:
-    """The "LEVEL 60 REACHED" post for the character at `rank` (1-based) on `board`."""
+    """The "LEVEL 60 REACHED" post for the character at `rank` (1-based) on `board` (fewest deaths first).
+    `quest_board` is the same characters sorted most quests first; without it only the count is shown."""
     me = board[rank - 1]
     info = info_of(me)
     total = len(board)
@@ -156,10 +174,36 @@ def build_announcement(
         inline=False,
     )
     quests = me["quests"]
-    embed.add_field(name="📜 Quests completed", value=f"{quests:,}" if quests is not None else "unknown", inline=False)
+    quest_text = f"**{quests:,}**" if quests is not None else "unknown"
+    quest_rank = next((i for i, r in enumerate(quest_board or [], start=1) if r["id"] == me["id"]), None)
+    if quest_rank is not None:
+        quest_text += "\n" + quest_standing_text(quest_board, quest_rank) + "\n\n" + "\n".join(
+            board_lines(quest_board, quest_rank, "quests")
+        )
+    embed.add_field(name="📜 Quests completed", value=quest_text, inline=False)
     embed.add_field(name="​", value=f"*{flavor_line(rank, total, me['deaths'], rng)}*", inline=False)
     embed.set_footer(text=f"Ranked by fewest deaths before 60 · {guild_name}")
     return embed
+
+
+def questboard_lines(board: Sequence) -> list[str]:
+    return [
+        f"{MEDALS.get(i, f'**{i}.**')} {_name(r)} — {plural(r['quests'], 'quest')}" for i, r in enumerate(board, start=1)
+    ]
+
+
+def questboard_summary(board: Sequence, user_id: Optional[int]) -> list[str]:
+    """/questboard: the top three, then the caller's own characters if they are further down."""
+    lines = [f"{MEDALS[i]} {_name(r)} — {plural(r['quests'], 'quest')}" for i, r in enumerate(board[:3], start=1)]
+    last = 3
+    for rank, r in enumerate(board, start=1):
+        if rank <= 3 or user_id is None or r["user_id"] != user_id:
+            continue
+        if rank > last + 1:
+            lines.append("⋮")
+        lines.append(f"**#{rank}** {_name(r)} — {plural(r['quests'], 'quest')}")
+        last = rank
+    return lines
 
 
 def deathboard_lines(board: Sequence) -> list[str]:

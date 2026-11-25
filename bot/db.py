@@ -480,6 +480,13 @@ class Database:
             "SELECT * FROM level60 WHERE guild_id = ? ORDER BY deaths ASC, reached_at ASC, id ASC", (guild_id,)
         )
 
+    async def level60_quest_board(self, guild_id: int) -> list[aiosqlite.Row]:
+        """Everyone who reached 60 with a known quest count, most quests first. Equal counts: first to 60 ranks higher."""
+        return await self._all(
+            "SELECT * FROM level60 WHERE guild_id = ? AND quests IS NOT NULL ORDER BY quests DESC, reached_at ASC, id ASC",
+            (guild_id,),
+        )
+
     async def unannounced_level60(self, guild_id: int) -> list[aiosqlite.Row]:
         return await self._all("SELECT * FROM level60 WHERE guild_id = ? AND announced = 0 ORDER BY id", (guild_id,))
 

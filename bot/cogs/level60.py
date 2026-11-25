@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
 from ..common import BotError, guild_autocomplete, is_admin, require_guild
-from ..level60 import build_announcement, deathboard_lines, entry_key, find_new_sixties, levels_of
+from ..level60 import build_announcement, deathboard_lines, entry_key, find_new_sixties, levels_of, questboard_summary
 from .player import wow_guilds_of
 from .players import RosterView
 from .rostercheck import registered_owners
@@ -128,6 +128,7 @@ class Level60(commands.Cog):
     async def announce(self, discord_guild, channel, row, row_id: int, rng=None) -> int:
         """Post the announcement for one recorded character. Returns 1 when it went out."""
         board = list(await self.bot.db.level60_board(row["id"]))
+        quest_board = list(await self.bot.db.level60_quest_board(row["id"]))
         rank = next((i for i, r in enumerate(board, start=1) if r["id"] == row_id), None)
         if rank is None:
             return 0
@@ -140,7 +141,7 @@ class Level60(commands.Cog):
             content = f"🎉 Congratulations <@{user_id}>!"
             mentions = discord.AllowedMentions(users=[discord.Object(id=user_id)])
         try:
-            await channel.send(content, embed=build_announcement(board, rank, row["name"], rng), allowed_mentions=mentions)
+            await channel.send(content, embed=build_announcement(board, rank, row["name"], rng, quest_board), allowed_mentions=mentions)
         except discord.HTTPException as exc:
             log.warning("Could not post the level 60 announcement for %s: %s", me["ingame_name"], exc)
             return 0
@@ -149,19 +150,15 @@ class Level60(commands.Cog):
         return 1
 
     # ---- /deathboard ----------------------------------------------------------
-    async def check_channel(self, interaction: discord.Interaction) -> None:
+    async def check_channel(self, interaction: discord.Interaction, command: str = "deathboard") -> None:
         """Same rule as /player stats: /config statschannel limits where it may be used."""
         wanted = (await self.bot.db.get_settings(interaction.guild_id))["stats_channel_id"]
         if wanted is None or interaction.guild.get_channel(wanted) is None:
             return
         if interaction.channel_id != wanted and getattr(interaction.channel, "parent_id", None) != wanted:
-            raise BotError(f"Please use `/deathboard` in <#{wanted}>.")
+            raise BotError(f"Please use `/{command}` in <#{wanted}>.")
 
-    @app_commands.guild_only()
-    @app_commands.command(name="deathboard", description="Show the Hall of Fewest Deaths: everyone who reached level 60, ranked")
-    @app_commands.describe(guild="Only needed if you are in more than one WoW: Forever guild")
-    @app_commands.autocomplete(guild=guild_autocomplete)
-    async def deathboard(self, interaction: discord.Interaction, guild: Optional[str] = None):
+    async def _show_board(self, interaction: discord.Interaction, guild: Optional[str], command: str, kind: str) -> None:
         mine = await wow_guilds_of(self.bot, interaction)
         if guild is not None:
             row = await require_guild(self.bot, interaction, guild)
@@ -171,7 +168,7 @@ class Level60(commands.Cog):
                 raise BotError("You can only see the board of a guild you belong to.")
         elif not mine:
             raise BotError(
-                "`/deathboard` is for members of a WoW: Forever guild. Join one with its Join button, "
+                f"`/{command}` is for members of a WoW: Forever guild. Join one with its Join button, "
                 "or use `/linkname` if you already have its role."
             )
         elif len(mine) > 1:
@@ -179,18 +176,46 @@ class Level60(commands.Cog):
             raise BotError(f"You are in more than one WoW: Forever guild ({names}). Pick one with the `guild` option.")
         else:
             row = mine[0]
-        await self.check_channel(interaction)
-        board = list(await self.bot.db.level60_board(row["id"]))
+        await self.check_channel(interaction, command)
+        if kind == "deaths":
+            board = list(await self.bot.db.level60_board(row["id"]))
+            title, lines, order = f"💀 Hall of Fewest Deaths · {row['name']}", deathboard_lines(board), "fewest deaths first"
+        else:
+            # Only the top three, plus the person asking if they are further down.
+            board = list(await self.bot.db.level60_quest_board(row["id"]))
+            embed = discord.Embed(
+                title=f"📜 Most Quests Completed · {row['name']}",
+                description="\n".join(questboard_summary(board, interaction.user.id))
+                or "Nobody has reached level 60 since the bot started tracking.",
+                colour=discord.Colour.blurple(),
+            )
+            embed.set_footer(text=f"{len(board)} level 60(s) · most quests first")
+            await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            return
         pager = RosterView(
-            f"💀 Hall of Fewest Deaths · {row['name']}", deathboard_lines(board), owner_id=interaction.user.id,
-            page_size=20, noun="level 60", empty="Nobody has reached level 60 since the bot started tracking.",
+            title, lines, owner_id=interaction.user.id, page_size=20, noun="level 60",
+            empty="Nobody has reached level 60 since the bot started tracking.",
         )
         embed = pager.embed()
-        embed.set_footer(text=f"{len(board)} level 60(s) · page {pager.page + 1} of {pager.pages} · fewest deaths first")
+        embed.set_footer(text=f"{len(board)} level 60(s) · page {pager.page + 1} of {pager.pages} · {order}")
         await interaction.response.send_message(
             embed=embed, view=pager if pager.pages > 1 else discord.utils.MISSING,
             allowed_mentions=discord.AllowedMentions.none(),
         )
+
+    @app_commands.guild_only()
+    @app_commands.command(name="deathboard", description="Show the Hall of Fewest Deaths: everyone who reached level 60, ranked")
+    @app_commands.describe(guild="Only needed if you are in more than one WoW: Forever guild")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def deathboard(self, interaction: discord.Interaction, guild: Optional[str] = None):
+        await self._show_board(interaction, guild, "deathboard", "deaths")
+
+    @app_commands.guild_only()
+    @app_commands.command(name="questboard", description="Show who completed the most quests by level 60")
+    @app_commands.describe(guild="Only needed if you are in more than one WoW: Forever guild")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def questboard(self, interaction: discord.Interaction, guild: Optional[str] = None):
+        await self._show_board(interaction, guild, "questboard", "quests")
 
 
 async def setup(bot):
