@@ -80,6 +80,18 @@ class CharacterCard:
     avatar: Optional[str] = None
 
 
+@dataclass
+class LevelRecord:
+    """What the level-60 announcement needs about one character."""
+    name: str
+    race: str
+    class_name: str
+    faction: str
+    deaths: int                     # deaths outside battlegrounds when the API lets us tell, else all deaths
+    bg_known: bool                  # False means `deaths` still includes battleground deaths
+    quests: Optional[int] = None
+
+
 def _walk_statistics(categories: Any):
     for cat in categories or []:
         if not isinstance(cat, dict):
@@ -99,6 +111,77 @@ def find_statistic(data: Any, name: str) -> Optional[int]:
         if _name(stat.get("name")).casefold() == wanted and isinstance(stat.get("quantity"), (int, float)):
             return int(stat["quantity"])
     return None
+
+
+def _walk_statistics_with_path(categories: Any, path: tuple = ()):
+    """Like _walk_statistics, but also yields the category names leading to each statistic."""
+    for cat in categories or []:
+        if not isinstance(cat, dict):
+            continue
+        here = path + (_name(cat.get("name")),)
+        for stat in cat.get("statistics") or []:
+            if isinstance(stat, dict):
+                yield here, stat
+        yield from _walk_statistics_with_path(cat.get("sub_categories"), here)
+
+
+def _quantity(stat: dict) -> Optional[int]:
+    value = stat.get("quantity")
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+# Names of the statistics the level-60 announcement reads. Blizzard has not documented Forever's
+# statistics, so these follow retail's names; run `python -m bot.checkers.wowforever ... --stats`
+# to see what the API really calls them, and override with these env values if they differ.
+#   DEATHS_STAT       the total-deaths statistic (default "Total deaths")
+#   DEATHS_BG_STATS   comma-separated names of the battleground death statistics to subtract.
+#                     Empty = detect them (any statistic with "death" in its name that belongs to
+#                     a battleground).
+#   QUESTS_STAT       the completed-quests statistic (default "Quests completed")
+BATTLEGROUND_WORDS = ("battleground", "alterac valley", "warsong gulch", "arathi basin")
+
+
+@dataclass
+class Deaths:
+    total: Optional[int]
+    battleground: int = 0
+    bg_known: bool = False          # at least one battleground death statistic was found
+    counted: list[str] = field(default_factory=list)   # names subtracted, for the probe
+
+    @property
+    def outside_battlegrounds(self) -> Optional[int]:
+        return None if self.total is None else max(0, self.total - self.battleground)
+
+
+def parse_deaths(data: Any) -> Deaths:
+    """Total deaths, and how many of them happened in battlegrounds."""
+    if not isinstance(data, dict):
+        return Deaths(total=None)
+    total_name = (os.environ.get("DEATHS_STAT") or "Total deaths").strip()
+    total = find_statistic(data, total_name)
+    configured = [n.strip().casefold() for n in (os.environ.get("DEATHS_BG_STATS") or "").split(",") if n.strip()]
+    found: list[tuple[str, int]] = []
+    for path, stat in _walk_statistics_with_path(data.get("categories")):
+        name = _name(stat.get("name"))
+        qty = _quantity(stat)
+        if qty is None or name.casefold() == total_name.casefold():
+            continue
+        if configured:
+            if name.casefold() in configured:
+                found.append((name, qty))
+        elif "death" in name.casefold() and any(
+            w in (name + " " + " ".join(path)).casefold() for w in BATTLEGROUND_WORDS
+        ):
+            found.append((name, qty))
+    if not configured:
+        # An overall "deaths in battlegrounds" statistic, if there is one, already includes the
+        # per-battleground ones, so counting both would subtract twice.
+        overall = [f for f in found if "battleground" in f[0].casefold()]
+        if overall:
+            found = overall
+    return Deaths(
+        total=total, battleground=sum(q for _, q in found), bg_known=bool(found), counted=[n for n, _ in found]
+    )
 
 
 def parse_professions(data: Any) -> list[tuple[str, Optional[int], Optional[int]]]:
@@ -357,6 +440,48 @@ class WowForeverChecker(Checker):
         )
 
 
+    async def level_record(self, link: str, entry: RosterEntry) -> LevelRecord:
+        """Race, class, faction, deaths and quests for a character that just reached level 60.
+        Raises CheckError when Battle.net can't answer, so the caller can try again later."""
+        match = _LINK.match(link or "")
+        if not match:
+            raise CheckError("this guild's link is not in the form region:guild-name. Run /guild link again.")
+        region = match[1]
+        slug = entry.key or re.sub(r"\s+", "-", normalize_name(entry.name))
+        base = f"/profile/wow/character/{slug}"
+        got = await asyncio.gather(
+            self._client.get(region, base), self._client.get(region, base + "/achievements/statistics"),
+            return_exceptions=True,
+        )
+        for r in got:
+            if isinstance(r, Exception):
+                raise r
+        (status, profile), (stat_status, stats) = got
+        if status == 404 or stat_status == 404:
+            raise CharacterUnavailable("Battle.net has no profile for that character yet")
+        if 429 in (status, stat_status):
+            raise CheckError("Battle.net says too many requests were made; try again in a minute")
+        if status != 200 or not isinstance(profile, dict):
+            raise CheckError(f"Battle.net answered HTTP {status} for the character profile")
+        if stat_status != 200 or not isinstance(stats, dict):
+            raise CheckError(f"Battle.net answered HTTP {stat_status} for the character statistics")
+        deaths = parse_deaths(stats)
+        if deaths.outside_battlegrounds is None:
+            names = ", ".join(sorted({_name(c.get("name")) for c in stats.get("categories") or [] if isinstance(c, dict)})[:8])
+            raise CheckError(
+                "Battle.net's statistics had no total-deaths entry (looked for "
+                f"'{os.environ.get('DEATHS_STAT') or 'Total deaths'}'). Top categories: {names or 'none'}"
+            )
+        return LevelRecord(
+            name=full_name(_name(profile.get("name")), _name(profile.get("surname"))) or entry.name,
+            race=_name(profile.get("race")) or "Unknown",
+            class_name=_name(profile.get("character_class")) or "Unknown",
+            faction=_name(profile.get("faction")) or "Unknown",
+            deaths=deaths.outside_battlegrounds,
+            bg_known=deaths.bg_known,
+            quests=find_statistic(stats, os.environ.get("QUESTS_STAT") or "Quests completed"),
+        )
+
 register(WowForeverChecker())
 
 
@@ -367,9 +492,9 @@ if __name__ == "__main__":  # pragma: no cover
 
     from . import check_player
 
-    args = [a for a in sys.argv[1:] if a != "--raw"]
+    args = [a for a in sys.argv[1:] if a not in ("--raw", "--stats")]
     if len(args) != 3:
-        raise SystemExit('usage: python -m bot.checkers.wowforever <region> "<guild name>" "<First Surname>" [--raw]')
+        raise SystemExit('usage: python -m bot.checkers.wowforever <region> "<guild name>" "<First Surname>" [--raw] [--stats]')
 
     async def main() -> None:
         checker = WowForeverChecker()
@@ -378,6 +503,31 @@ if __name__ == "__main__":  # pragma: no cover
         except ValueError as exc:
             raise SystemExit(str(exc))
         print("Link:", link)
+        if "--stats" in sys.argv:
+            # Lists every death and quest statistic Battle.net returns, and what the level-60
+            # announcement would count, so the names can be checked against the real API.
+            region = link.split(":", 1)[0]
+            slug = re.sub(r"\s+", "-", normalize_name(args[2]))
+            try:
+                status, data = await checker._client.get(region, f"/profile/wow/character/{slug}/achievements/statistics")
+            except CheckError as exc:
+                raise SystemExit(f"Request failed: {exc}")
+            print("HTTP", status)
+            if not isinstance(data, dict):
+                raise SystemExit(str(data)[:600])
+            print("Top-level fields:", sorted(data))
+            shown = 0
+            for path, stat in _walk_statistics_with_path(data.get("categories")):
+                name = _name(stat.get("name"))
+                text = (name + " " + " ".join(path)).casefold()
+                if "death" in text or "quest" in text or any(w in text for w in BATTLEGROUND_WORDS):
+                    print(f"  {' > '.join(path)} | {name} = {stat.get('quantity')}")
+                    shown += 1
+            print(f"{shown} matching statistics")
+            d = parse_deaths(data)
+            print(f"Total deaths: {d.total}; battleground deaths subtracted: {d.battleground} from {d.counted or 'nothing found'}")
+            print(f"Announcement would show deaths = {d.outside_battlegrounds}, quests = {find_statistic(data, os.environ.get('QUESTS_STAT') or 'Quests completed')}")
+            return
         if "--raw" in sys.argv:
             region, slug = link.split(":", 1)
             try:

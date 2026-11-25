@@ -25,6 +25,7 @@ EXTENSIONS = (
     "bot.cogs.alts",
     "bot.cogs.player",
     "bot.cogs.rostercheck",
+    "bot.cogs.level60",
 )
 
 

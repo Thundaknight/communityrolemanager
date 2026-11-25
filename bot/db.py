@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -204,9 +204,37 @@ CREATE TABLE roster_snapshots (
 );
 """
 
+# v9: level-60 announcements. `level_scans` holds the levels seen by the last 15-minute scan (one row per
+# guild; `link` is the in-game link it came from, so relinking starts a fresh baseline). `level60` is the
+# Hall of Fewest Deaths: one row per character that reached 60 while we were watching, with the death count
+# frozen at that moment. `announced` stays 0 until the announcement has actually been posted.
+_SCHEMA_V9 = """
+CREATE TABLE level_scans (
+    guild_id INTEGER PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,
+    link     TEXT NOT NULL,
+    taken_at TEXT NOT NULL,
+    levels   TEXT NOT NULL
+);
+CREATE TABLE level60 (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id    INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    char_key    TEXT    NOT NULL,
+    ingame_name TEXT    NOT NULL,
+    deaths      INTEGER NOT NULL,
+    quests      INTEGER,
+    bg_known    INTEGER NOT NULL DEFAULT 1,
+    user_id     INTEGER,
+    is_alt      INTEGER NOT NULL DEFAULT 0,
+    info        TEXT    NOT NULL DEFAULT '{}',
+    reached_at  TEXT    NOT NULL,
+    announced   INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (guild_id, char_key)
+);
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
-    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8,
+    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9,
 }
 
 # Columns /guild commands are allowed to change.
@@ -417,6 +445,46 @@ class Database:
             "entries = excluded.entries",
             (guild_id, link, now(), json.dumps(entries)),
         )
+
+    # ---- level 60 -------------------------------------------------------------
+    async def get_level_scan(self, guild_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM level_scans WHERE guild_id = ?", (guild_id,))
+
+    async def save_level_scan(self, guild_id: int, link: str, levels: dict[str, int]) -> None:
+        await self._run(
+            "INSERT INTO level_scans (guild_id, link, taken_at, levels) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET link = excluded.link, taken_at = excluded.taken_at, "
+            "levels = excluded.levels",
+            (guild_id, link, now(), json.dumps(levels)),
+        )
+
+    async def get_level60(self, guild_id: int, char_key: str) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM level60 WHERE guild_id = ? AND char_key = ?", (guild_id, char_key))
+
+    async def add_level60(
+        self, guild_id: int, char_key: str, ingame_name: str, deaths: int, quests: Optional[int],
+        bg_known: bool, user_id: Optional[int], is_alt: bool, info: dict[str, Any],
+    ) -> Optional[int]:
+        """Record a character reaching 60. Returns the new row id, or None if it is already recorded."""
+        cur = await self.conn.execute(
+            "INSERT OR IGNORE INTO level60 (guild_id, char_key, ingame_name, deaths, quests, bg_known, user_id, "
+            "is_alt, info, reached_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, char_key, ingame_name, deaths, quests, int(bg_known), user_id, int(is_alt), json.dumps(info), now()),
+        )
+        await self.conn.commit()
+        return cur.lastrowid if cur.rowcount else None
+
+    async def level60_board(self, guild_id: int) -> list[aiosqlite.Row]:
+        """Everyone who reached 60, fewest deaths first. Equal deaths: whoever got there first ranks higher."""
+        return await self._all(
+            "SELECT * FROM level60 WHERE guild_id = ? ORDER BY deaths ASC, reached_at ASC, id ASC", (guild_id,)
+        )
+
+    async def unannounced_level60(self, guild_id: int) -> list[aiosqlite.Row]:
+        return await self._all("SELECT * FROM level60 WHERE guild_id = ? AND announced = 0 ORDER BY id", (guild_id,))
+
+    async def mark_level60_announced(self, row_id: int) -> None:
+        await self._run("UPDATE level60 SET announced = 1 WHERE id = ?", (row_id,))
 
     # ---- officers ---------------------------------------------------------
     async def get_officer(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:
