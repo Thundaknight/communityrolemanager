@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
 from ..common import BotError, guild_autocomplete, is_admin, require_guild
-from ..level60 import build_announcement, deathboard_lines, entry_key, find_new_sixties, levels_of, questboard_summary
+from ..level60 import build_announcement, deathboard_lines, entry_key, find_new_sixties, honorboard_summary, levels_of, questboard_summary
 from .player import wow_guilds_of
 from .players import RosterView
 from .rostercheck import registered_owners
@@ -119,6 +119,7 @@ class Level60(commands.Cog):
                 guild_id, key, entry.name, record.deaths, record.quests, record.bg_known,
                 owner[0] if owner else None, bool(owner and owner[1]),
                 {"race": record.race, "class": record.class_name, "faction": record.faction},
+                honorable_kills=record.honorable_kills,
             )
             if row_id is not None:
                 posted += await self.announce(discord_guild, channel, row, row_id, rng)
@@ -129,6 +130,7 @@ class Level60(commands.Cog):
         """Post the announcement for one recorded character. Returns 1 when it went out."""
         board = list(await self.bot.db.level60_board(row["id"]))
         quest_board = list(await self.bot.db.level60_quest_board(row["id"]))
+        honor_board = list(await self.bot.db.level60_honor_board(row["id"]))
         rank = next((i for i, r in enumerate(board, start=1) if r["id"] == row_id), None)
         if rank is None:
             return 0
@@ -141,7 +143,7 @@ class Level60(commands.Cog):
             content = f"🎉 Congratulations <@{user_id}>!"
             mentions = discord.AllowedMentions(users=[discord.Object(id=user_id)])
         try:
-            await channel.send(content, embed=build_announcement(board, rank, row["name"], rng, quest_board), allowed_mentions=mentions)
+            await channel.send(content, embed=build_announcement(board, rank, row["name"], rng, quest_board, honor_board), allowed_mentions=mentions)
         except discord.HTTPException as exc:
             log.warning("Could not post the level 60 announcement for %s: %s", me["ingame_name"], exc)
             return 0
@@ -182,14 +184,18 @@ class Level60(commands.Cog):
             title, lines, order = f"💀 Hall of Fewest Deaths · {row['name']}", deathboard_lines(board), "fewest deaths first"
         else:
             # Only the top three, plus the person asking if they are further down.
-            board = list(await self.bot.db.level60_quest_board(row["id"]))
+            if kind == "quests":
+                board = list(await self.bot.db.level60_quest_board(row["id"]))
+                title, lines, order = f"📜 Most Quests Completed · {row['name']}", questboard_summary(board, interaction.user.id), "most quests first"
+            else:
+                board = list(await self.bot.db.level60_honor_board(row["id"]))
+                title, lines, order = f"⚔️ Most Honorable Kills Before 60 · {row['name']}", honorboard_summary(board, interaction.user.id), "most honorable kills first"
             embed = discord.Embed(
-                title=f"📜 Most Quests Completed · {row['name']}",
-                description="\n".join(questboard_summary(board, interaction.user.id))
-                or "Nobody has reached level 60 since the bot started tracking.",
+                title=title,
+                description="\n".join(lines) or "Nobody has reached level 60 since the bot started tracking.",
                 colour=discord.Colour.blurple(),
             )
-            embed.set_footer(text=f"{len(board)} level 60(s) · most quests first")
+            embed.set_footer(text=f"{len(board)} level 60(s) · {order}")
             await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             return
         pager = RosterView(
@@ -216,6 +222,13 @@ class Level60(commands.Cog):
     @app_commands.autocomplete(guild=guild_autocomplete)
     async def questboard(self, interaction: discord.Interaction, guild: Optional[str] = None):
         await self._show_board(interaction, guild, "questboard", "quests")
+
+    @app_commands.guild_only()
+    @app_commands.command(name="honorboard", description="Show who had the most honorable kills when they reached level 60")
+    @app_commands.describe(guild="Only needed if you are in more than one WoW: Forever guild")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def honorboard(self, interaction: discord.Interaction, guild: Optional[str] = None):
+        await self._show_board(interaction, guild, "honorboard", "honor")
 
 
 async def setup(bot):

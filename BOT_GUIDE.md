@@ -41,7 +41,7 @@ update any section the change affects.**
 | **Alts** | Players can register extra characters under their main. Alts show in rosters and lookups and are removed with the main. |
 | **Lookups** | `/whois` by member or in-game name (mains and alts), `/mynames` for your own registrations, `/player stats` character cards for WoW: Forever. |
 | **Roster checks** | Every application shows whether the character is really in the in-game guild. `/rostercheck` compares Discord roles, the bot's roster and the in-game roster on demand. |
-| **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard` and `/questboard` show the full rankings. |
+| **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
 | **Daily checks** | Once a day, posts mismatches to each guild's officer channel, and (STFC, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
@@ -196,7 +196,7 @@ Set in `.env`. Only `DISCORD_TOKEN` is required.
 | `COMLINK_PORT` | `3000` | Internal port of the built-in Comlink. |
 | `COMLINK_URL` | empty | Use a Comlink running elsewhere instead of the built-in one. |
 | `BATTLENET_CLIENT_ID`, `BATTLENET_CLIENT_SECRET` | empty | WoW: Forever checks. Create a client at <https://develop.battle.net/access/clients>. |
-| `DEATHS_STAT`, `DEATHS_BG_STATS`, `QUESTS_STAT` | `Total deaths`, empty (detect), `Quests completed` | Names of the Battle.net statistics the level-60 announcement reads. Only change them if the `--stats` test below shows Blizzard calls them something else. `DEATHS_BG_STATS` is a comma-separated list of battleground death statistics to subtract; empty means detect them. |
+| `DEATHS_STAT`, `DEATHS_BG_STATS`, `QUESTS_STAT`, `HONORABLE_KILLS_STAT` | `Total deaths`, empty (detect), `Quests completed`, `Total Honorable Kills` | Names of the Battle.net statistics the level-60 announcement reads. Only change them if the `--stats` test below shows Blizzard calls them something else. `DEATHS_BG_STATS` is a comma-separated list of battleground death statistics to subtract; empty means detect them. |
 | `EVE_CONTACT` | empty | Email or Discord name CCP asks apps to send. Optional. |
 
 ---
@@ -234,7 +234,7 @@ Leave it empty for STFC and EVE.
 | --- | --- |
 | `/config auditlog channel` | Channel where every bot action is logged. |
 | `/config adminrole [role]` | Extra role that counts as bot admin; empty clears it. Only Manage Server holders can change it. |
-| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard` and `/questboard` to one channel; empty allows any channel. |
+| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard`, `/questboard` and `/honorboard` to one channel; empty allows any channel. |
 | `/config show` | Show the current settings. |
 
 ### Games: `/game` (Admin)
@@ -299,6 +299,7 @@ Leave it empty for STFC and EVE.
 | `/player stats [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Character card: level, race, class, primary professions, kills, time in the guild, Armory link. Neither option = yourself. Only current in-game members level 10+. Public card, private errors. Limited to the stats channel if set. |
 | `/deathboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | The Hall of Fewest Deaths: everyone who reached level 60 while the bot was watching, fewest deaths first (deaths outside battlegrounds, frozen at level 60; equal deaths: whoever got there first ranks higher). 20 per page with Previous/Next. Posted publicly. `guild` only needed if you are in more than one WoW: Forever guild. Limited to the same channel as `/player stats` if `/config statschannel` is set |
 | `/questboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | Who completed the most quests by level 60, most first (quest count frozen at level 60; equal counts: whoever got there first ranks higher). Shows only the top three, plus your own character(s) if you are further down (no paging). Posted publicly, same channel limit as `/deathboard` |
+| `/honorboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | Who had the most honorable kills when they reached level 60 (count frozen at level 60; equal counts: first to 60 ranks higher). Top three plus your own character(s) if lower down, like `/questboard`. Characters announced before this existed have no count and are left off |
 
 ### Buttons (not slash commands)
 
@@ -396,6 +397,7 @@ character's level.
   flavor line that depends on the result (first place, podium, mid-pack, last place once 4 or more are
   ranked). The player is pinged if registered and still in the server; an alt pings its owner.
 - **Quest ranking:** the post also shows where they stand on a most-quests board (top three plus their own spot), counted when the character reached 60; equal counts: first to 60 ranks higher. A character with no quest count is left off that board. `/questboard` shows the top three plus the person running it.
+- **Honorable kills ranking:** the post also shows the character's honorable kills before 60 (the "Total Honorable Kills" statistic) with their place on a most-honorable-kills board, same rules as the quest board. Characters announced before this was added have no count and are left off. `/honorboard` shows the top three plus the person running it.
 - **Ranking:** fewest deaths first, counted at the moment the character reached 60. Equal deaths: the
   one who got there first ranks higher. Alts are ranked as separate characters. Players who later
   leave the guild stay on the board. `/deathboard` shows the whole list.
@@ -475,6 +477,24 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-11-25 (`/player stats`: deaths and quests before 60)
+- Changed: `/player stats` now shows **Deaths before 60** and **Quests Completed before 60**, each with the
+  character's place on its leaderboard (for example "#2 of 7 on the Hall of Fewest Deaths" and "#1 of 7 for
+  most quests"). These are the values frozen when the character reached 60, so they are the same numbers the
+  level-60 announcement, `/deathboard` and `/questboard` use. Characters still levelling show "Not level 60
+  yet"; characters who were already 60 when tracking began show "Not recorded". No setup steps beyond pull
+  and rebuild.
+
+### 2026-11-25 (honorable kills)
+- New: honorable kills before 60. The level-60 announcement gets an "Honorable kills before 60" section
+  with the character's count and place on a most-honorable-kills board (top three plus their own spot).
+  New command `/honorboard [guild]`: top three plus the person running it, posted publicly, with the same
+  `/config statschannel` limit as the other boards. The count is stored when the character reaches 60.
+  Characters announced before this update have no count (shown as unknown, left off the board).
+- New optional `.env` value `HONORABLE_KILLS_STAT` (default `Total Honorable Kills`, the same statistic
+  `/player stats` reads).
+- Setup: pull and rebuild. The v10 migration adds one column to `level60`.
 
 ### 2026-11-25
 - New: quests leaderboard. The level-60 announcement's "Quests completed" section now shows the player's

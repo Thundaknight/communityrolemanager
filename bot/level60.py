@@ -112,20 +112,38 @@ def board_lines(board: Sequence, rank: int, field: str = "deaths") -> list[str]:
     return lines
 
 
-def quest_standing_text(board: Sequence, rank: int) -> str:
-    """Where a character stands on the most-quests board (`board` is sorted most quests first)."""
+def stat_standing_text(board: Sequence, rank: int, field: str, label: str, unit: str) -> str:
+    """Where a character stands on a most-of-something board (`board` is sorted highest first)."""
     total = len(board)
     me = board[rank - 1]
-    head = f"You're currently **#{rank}** of **{total}** for most quests!"
+    head = f"You're currently **#{rank}** of **{total}** for most {label}!"
     if total == 1:
         return head
     other = board[1] if rank == 1 else board[rank - 2]
-    who = f"{discord.utils.escape_markdown(other['ingame_name'])} ({other['quests']:,})"
-    gap = abs(me["quests"] - other["quests"])
+    who = f"{discord.utils.escape_markdown(other['ingame_name'])} ({other[field]:,})"
+    gap = abs(me[field] - other[field])
     if gap == 0:
         return head + (f"\nTied with {who}, but you got there first" if rank == 1 else f"\nTied with {who}, who got there first")
     just = "Just " if gap <= 10 else ""
-    return head + f"\n{just}{plural(gap, 'quest')} {'ahead of' if rank == 1 else 'behind'} {who}"
+    return head + f"\n{just}{plural(gap, unit)} {'ahead of' if rank == 1 else 'behind'} {who}"
+
+
+def quest_standing_text(board: Sequence, rank: int) -> str:
+    return stat_standing_text(board, rank, "quests", "quests", "quest")
+
+
+def honor_standing_text(board: Sequence, rank: int) -> str:
+    return stat_standing_text(board, rank, "honorable_kills", "honorable kills", "honorable kill")
+
+
+def _ranked_text(me, board: Optional[Sequence], field: str, standing) -> str:
+    """The value of a stat field in the announcement: the count, then standing and top three when there's a board."""
+    value = me[field]
+    text = f"**{value:,}**" if value is not None else "unknown"
+    rank = next((i for i, r in enumerate(board or [], start=1) if r["id"] == me["id"]), None)
+    if rank is not None:
+        text += "\n" + standing(board, rank) + "\n\n" + "\n".join(board_lines(board, rank, field))
+    return text
 
 
 def standing_text(board: Sequence, rank: int) -> str:
@@ -152,10 +170,11 @@ def standing_text(board: Sequence, rank: int) -> str:
 
 def build_announcement(
     board: Sequence, rank: int, guild_name: str, rng: Optional[random.Random] = None,
-    quest_board: Optional[Sequence] = None,
+    quest_board: Optional[Sequence] = None, honor_board: Optional[Sequence] = None,
 ) -> discord.Embed:
     """The "LEVEL 60 REACHED" post for the character at `rank` (1-based) on `board` (fewest deaths first).
-    `quest_board` is the same characters sorted most quests first; without it only the count is shown."""
+    `quest_board` and `honor_board` are the same characters sorted most quests / most honorable kills first;
+    without them only the counts are shown."""
     me = board[rank - 1]
     info = info_of(me)
     total = len(board)
@@ -173,14 +192,11 @@ def build_announcement(
         value=standing_text(board, rank) + "\n\n" + "\n".join(board_lines(board, rank)),
         inline=False,
     )
-    quests = me["quests"]
-    quest_text = f"**{quests:,}**" if quests is not None else "unknown"
-    quest_rank = next((i for i, r in enumerate(quest_board or [], start=1) if r["id"] == me["id"]), None)
-    if quest_rank is not None:
-        quest_text += "\n" + quest_standing_text(quest_board, quest_rank) + "\n\n" + "\n".join(
-            board_lines(quest_board, quest_rank, "quests")
-        )
-    embed.add_field(name="📜 Quests completed", value=quest_text, inline=False)
+    embed.add_field(name="📜 Quests completed", value=_ranked_text(me, quest_board, "quests", quest_standing_text), inline=False)
+    embed.add_field(
+        name="⚔️ Honorable kills before 60",
+        value=_ranked_text(me, honor_board, "honorable_kills", honor_standing_text), inline=False,
+    )
     embed.add_field(name="​", value=f"*{flavor_line(rank, total, me['deaths'], rng)}*", inline=False)
     embed.set_footer(text=f"Ranked by fewest deaths before 60 · {guild_name}")
     return embed
@@ -192,18 +208,31 @@ def questboard_lines(board: Sequence) -> list[str]:
     ]
 
 
-def questboard_summary(board: Sequence, user_id: Optional[int]) -> list[str]:
-    """/questboard: the top three, then the caller's own characters if they are further down."""
-    lines = [f"{MEDALS[i]} {_name(r)} — {plural(r['quests'], 'quest')}" for i, r in enumerate(board[:3], start=1)]
+def board_summary(board: Sequence, user_id: Optional[int], field: str, unit: str) -> list[str]:
+    """The top three, then the caller's own characters if they are further down."""
+    def line(rank, r):
+        return f"{MEDALS[rank]} {_name(r)} — {plural(r[field], unit)}" if rank <= 3 else f"**#{rank}** {_name(r)} — {plural(r[field], unit)}"
+
+    lines = [line(i, r) for i, r in enumerate(board[:3], start=1)]
     last = 3
     for rank, r in enumerate(board, start=1):
         if rank <= 3 or user_id is None or r["user_id"] != user_id:
             continue
         if rank > last + 1:
             lines.append("⋮")
-        lines.append(f"**#{rank}** {_name(r)} — {plural(r['quests'], 'quest')}")
+        lines.append(line(rank, r))
         last = rank
     return lines
+
+
+def questboard_summary(board: Sequence, user_id: Optional[int]) -> list[str]:
+    """/questboard: the top three, then the caller's own characters if they are further down."""
+    return board_summary(board, user_id, "quests", "quest")
+
+
+def honorboard_summary(board: Sequence, user_id: Optional[int]) -> list[str]:
+    """/honorboard: the top three, then the caller's own characters if they are further down."""
+    return board_summary(board, user_id, "honorable_kills", "honorable kill")
 
 
 def deathboard_lines(board: Sequence) -> list[str]:

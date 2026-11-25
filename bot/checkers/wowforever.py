@@ -90,6 +90,7 @@ class LevelRecord:
     deaths: int                     # deaths outside battlegrounds when the API lets us tell, else all deaths
     bg_known: bool                  # False means `deaths` still includes battleground deaths
     quests: Optional[int] = None
+    honorable_kills: Optional[int] = None
 
 
 def _walk_statistics(categories: Any):
@@ -138,6 +139,7 @@ def _quantity(stat: dict) -> Optional[int]:
 #                     Empty = detect them (any statistic with "death" in its name that belongs to
 #                     a battleground).
 #   QUESTS_STAT       the completed-quests statistic (default "Quests completed")
+#   HONORABLE_KILLS_STAT  the honorable-kills statistic (default "Total Honorable Kills")
 BATTLEGROUND_WORDS = ("battleground", "alterac valley", "warsong gulch", "arathi basin")
 
 
@@ -480,6 +482,7 @@ class WowForeverChecker(Checker):
             deaths=deaths.outside_battlegrounds,
             bg_known=deaths.bg_known,
             quests=find_statistic(stats, os.environ.get("QUESTS_STAT") or "Quests completed"),
+            honorable_kills=find_statistic(stats, os.environ.get("HONORABLE_KILLS_STAT") or "Total Honorable Kills"),
         )
 
 register(WowForeverChecker())

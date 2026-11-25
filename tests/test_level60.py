@@ -18,7 +18,7 @@ from bot.cogs.settings import ConfigCog
 from bot.common import BotError
 from bot.level60 import (
     FLAVOR, board_lines, build_announcement, deathboard_lines, find_new_sixties, flavor_line, levels_of,
-    questboard_summary, quest_standing_text, standing_text, tier,
+    questboard_summary, quest_standing_text, honor_standing_text, honorboard_summary, standing_text, tier,
 )
 
 from .test_phase1 import SERVER, Env, FakeMember, run
@@ -27,10 +27,12 @@ from .test_phase2 import WELCOME, setup_guild
 LINK = "eu:frost-wardens"
 
 
-def stats_body(total, bg=0, quests=500):
+def stats_body(total, bg=0, quests=500, hk=100):
     cats = [
         {"name": "Deaths", "statistics": [{"id": 1, "name": "Total deaths", "quantity": float(total)}]},
         {"name": "Quests", "statistics": [{"id": 2, "name": "Quests completed", "quantity": float(quests)}]},
+        {"name": "Kills", "sub_categories": [
+            {"name": "Honorable Kills", "statistics": [{"id": 4, "name": "Total Honorable Kills", "quantity": float(hk)}]}]},
     ]
     if bg is not None:
         cats.append({"name": "Battlegrounds", "sub_categories": [
@@ -47,8 +49,8 @@ class FakeBattleNet:
         self.fail_stats = set()   # slugs whose statistics answer HTTP 503
         self.roster_status = 200
 
-    def add(self, name, surname, level, deaths=10, bg=0, quests=500):
-        self.chars[f"{name}-{surname}".lower()] = dict(name=name, surname=surname, level=level, deaths=deaths, bg=bg, quests=quests)
+    def add(self, name, surname, level, deaths=10, bg=0, quests=500, hk=100):
+        self.chars[f"{name}-{surname}".lower()] = dict(name=name, surname=surname, level=level, deaths=deaths, bg=bg, quests=quests, hk=hk)
 
     async def get(self, region, path):
         self.calls.append(path)
@@ -74,7 +76,7 @@ class FakeBattleNet:
         if rest == "achievements/statistics":
             if slug in self.fail_stats:
                 return 503, None
-            return 200, stats_body(c["deaths"], c["bg"], c["quests"])
+            return 200, stats_body(c["deaths"], c["bg"], c["quests"], c["hk"])
         return 404, {}
 
 
@@ -113,8 +115,8 @@ class Row(dict):
     """A board row that also answers like a sqlite row."""
 
 
-def board_row(name, deaths, is_alt=False, bg_known=True, quests=300, uid=None, **info):
-    return Row(id=sum(map(ord, name)), ingame_name=name, deaths=deaths, is_alt=int(is_alt), bg_known=int(bg_known), quests=quests,
+def board_row(name, deaths, is_alt=False, bg_known=True, quests=300, uid=None, hk=100, **info):
+    return Row(id=sum(map(ord, name)), honorable_kills=hk, ingame_name=name, deaths=deaths, is_alt=int(is_alt), bg_known=int(bg_known), quests=quests,
                user_id=uid, info=json.dumps({"race": "Undead", "class": "Priest", "faction": "Horde", **info}))
 
 
@@ -578,5 +580,77 @@ def test_questboard_shows_the_caller_when_not_in_the_top_three(bnet):
         m = env.interaction(other)
         await cog.questboard.callback(cog, m, None)
         assert len(m.response.send_message.call_args.kwargs["embed"].description.splitlines()) == 3
+
+    run(go())
+
+
+# ---- honorable kills leaderboard -------------------------------------------------------------------------
+def test_honor_standing_and_summary():
+    board = [board_row("H1", 1, hk=900, uid=1), board_row("H2", 1, hk=850, uid=2), board_row("H3", 1, hk=700, uid=3),
+             board_row("H4", 1, hk=100, uid=4)]
+    assert honor_standing_text(board, 2) == "You're currently **#2** of **4** for most honorable kills!\n50 honorable kills behind H1 (900)"
+    assert honor_standing_text(board, 1).endswith("50 honorable kills ahead of H2 (850)")
+    assert honorboard_summary(board, 4)[-1] == "**#4** H4 — 100 honorable kills"
+    assert honorboard_summary(board, 1) == ["🥇 H1 — 900 honorable kills", "🥈 H2 — 850 honorable kills", "🥉 H3 — 700 honorable kills"]
+
+
+def test_announcement_shows_honorable_kills_before_60():
+    deaths = [board_row("Thunder", 44, hk=300), board_row("Crysania Storm", 45, hk=158), board_row("Dark", 51, hk=900)]
+    honor = sorted(deaths, key=lambda r: -r["honorable_kills"])
+    text = embed_text(build_announcement(deaths, 2, "G", _Pick(0), None, honor))
+    assert "⚔️ Honorable kills before 60\n**158**\nYou're currently **#3** of **3** for most honorable kills!" in text
+    assert "142 honorable kills behind Thunder (300)" in text
+    assert "🥇 Dark: 900\n🥈 Thunder: 300\n🥉 Crysania Storm: 158" in text
+    # No board (or no count): the number or "unknown" only.
+    assert "⚔️ Honorable kills before 60\n**158**" in embed_text(build_announcement(deaths, 2, "G", _Pick(0)))
+    unknown = [board_row("Old", 1, hk=None)]
+    assert "⚔️ Honorable kills before 60\nunknown" in embed_text(build_announcement(unknown, 1, "G", _Pick(0)))
+
+
+def test_scan_stores_honorable_kills_and_honorboard_command(bnet):
+    async def go():
+        bnet.add("Ann", "Climber", 59, hk=158)
+        bnet.add("Bob", "Climber", 59, hk=400)
+        env, row, cog = await world(bnet)
+        players = Players(env.bot)
+        user = FakeMember(env.guild, 300)
+        await players.addplayer.callback(players, env.interaction(env.admin), "Ann", "Wardens", user, "Climber")
+        await cog.scan_guild(env.guild, row["id"])
+        for slug in ("bob-climber", "ann-climber"):
+            bnet.chars[slug]["level"] = 60
+            await cog.scan_guild(env.guild, row["id"], rng())
+        assert [(r["ingame_name"], r["honorable_kills"]) for r in await env.db.level60_honor_board(row["id"])] == [
+            ("Bob Climber", 400), ("Ann Climber", 158)]
+        text = embed_text(posts(env)[-1][1]["embed"])
+        assert "⚔️ Honorable kills before 60\n**158**\nYou're currently **#2** of **2** for most honorable kills!\n242 honorable kills behind Bob Climber (400)" in text
+        # Characters recorded before honorable kills were stored (NULL) stay off the board.
+        await env.db.add_level60(row["id"], "old", "Old One", 1, 5, True, None, False, {})
+        assert "Old One" not in [r["ingame_name"] for r in await env.db.level60_honor_board(row["id"])]
+        i = env.interaction(user)
+        await cog.honorboard.callback(cog, i, None)
+        embed = i.response.send_message.call_args.kwargs["embed"]
+        assert "Most Honorable Kills Before 60 · Wardens" in embed.title
+        assert embed.description.splitlines() == ["🥇 Bob Climber — 400 honorable kills", "🥈 Ann Climber — 158 honorable kills"]
+        assert "most honorable kills first" in embed.footer.text
+
+    run(go())
+
+
+def test_schema_v10_adds_the_column_to_an_old_database(tmp_path):
+    import sqlite3
+    from bot.db import Database, MIGRATIONS
+
+    async def go():
+        path = str(tmp_path / "v9.db")
+        con = sqlite3.connect(path)
+        for v in range(1, 10):
+            con.executescript(MIGRATIONS[v])
+            con.execute(f"PRAGMA user_version = {v}")
+        con.commit()
+        con.close()
+        db = await Database.open(path)
+        cols = {r[1] for r in await db._all("PRAGMA table_info(level60)")}
+        assert "honorable_kills" in cols
+        await db.close()
 
     run(go())

@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -232,9 +232,12 @@ CREATE TABLE level60 (
 );
 """
 
+# v10: honorable kills before 60, stored with each level-60 record. Characters recorded before this have NULL.
+_SCHEMA_V10 = "ALTER TABLE level60 ADD COLUMN honorable_kills INTEGER;"
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
-    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9,
+    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10,
 }
 
 # Columns /guild commands are allowed to change.
@@ -464,12 +467,14 @@ class Database:
     async def add_level60(
         self, guild_id: int, char_key: str, ingame_name: str, deaths: int, quests: Optional[int],
         bg_known: bool, user_id: Optional[int], is_alt: bool, info: dict[str, Any],
+        honorable_kills: Optional[int] = None,
     ) -> Optional[int]:
         """Record a character reaching 60. Returns the new row id, or None if it is already recorded."""
         cur = await self.conn.execute(
             "INSERT OR IGNORE INTO level60 (guild_id, char_key, ingame_name, deaths, quests, bg_known, user_id, "
-            "is_alt, info, reached_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, char_key, ingame_name, deaths, quests, int(bg_known), user_id, int(is_alt), json.dumps(info), now()),
+            "is_alt, info, reached_at, honorable_kills) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, char_key, ingame_name, deaths, quests, int(bg_known), user_id, int(is_alt), json.dumps(info), now(),
+             honorable_kills),
         )
         await self.conn.commit()
         return cur.lastrowid if cur.rowcount else None
@@ -484,6 +489,14 @@ class Database:
         """Everyone who reached 60 with a known quest count, most quests first. Equal counts: first to 60 ranks higher."""
         return await self._all(
             "SELECT * FROM level60 WHERE guild_id = ? AND quests IS NOT NULL ORDER BY quests DESC, reached_at ASC, id ASC",
+            (guild_id,),
+        )
+
+    async def level60_honor_board(self, guild_id: int) -> list[aiosqlite.Row]:
+        """Everyone who reached 60 with a known honorable-kill count, most kills first. Equal: first to 60 ranks higher."""
+        return await self._all(
+            "SELECT * FROM level60 WHERE guild_id = ? AND honorable_kills IS NOT NULL "
+            "ORDER BY honorable_kills DESC, reached_at ASC, id ASC",
             (guild_id,),
         )
 

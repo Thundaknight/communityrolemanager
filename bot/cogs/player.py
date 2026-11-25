@@ -19,6 +19,7 @@ from discord.ext import commands
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
 from ..checkers.wowforever import CharacterCard, CharacterUnavailable, MIN_PROFILE_LEVEL, armory_url, rank_title
 from ..common import BotError
+from ..level60 import LEVEL_CAP, entry_key
 from ..tenure import guild_tenure
 
 log = logging.getLogger("rolebot")
@@ -43,7 +44,37 @@ def number(value: Optional[int]) -> str:
     return "unknown" if value is None else f"{value:,}"
 
 
-def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "", tenure: str = "") -> discord.Embed:
+async def road_to_60(db, guild_id: int, entry, level: int) -> tuple[str, str]:
+    """(deaths text, quests text) for the "before 60" fields: the values frozen when the character
+    reached 60, with their place on both boards. Only characters seen reaching 60 have them."""
+    record = await db.get_level60(guild_id, entry_key(entry))
+    if record is None:
+        text = (
+            "Not level 60 yet. Recorded when they reach it."
+            if level < LEVEL_CAP
+            else "Not recorded: they were already 60 before tracking began."
+        )
+        return text, text
+    deaths_board = list(await db.level60_board(guild_id))
+    rank = next((i for i, r in enumerate(deaths_board, start=1) if r["id"] == record["id"]), None)
+    note = "(not counting battlegrounds)" if record["bg_known"] else "(includes battleground deaths)"
+    deaths = f"**{record['deaths']:,}** {note}"
+    if rank is not None:
+        deaths += f"\n🏆 #{rank} of {len(deaths_board)} on the Hall of Fewest Deaths"
+    if record["quests"] is None:
+        return deaths, "unknown"
+    quest_board = list(await db.level60_quest_board(guild_id))
+    rank = next((i for i, r in enumerate(quest_board, start=1) if r["id"] == record["id"]), None)
+    quests = f"**{record['quests']:,}**"
+    if rank is not None:
+        quests += f"\n📜 #{rank} of {len(quest_board)} for most quests"
+    return deaths, quests
+
+
+def build_embed(
+    card: CharacterCard, guild_name: str, region: str, note: str = "", tenure: str = "",
+    before_60: Optional[tuple[str, str]] = None,
+) -> discord.Embed:
     horde = card.faction.casefold() == "horde"
     alliance = card.faction.casefold() == "alliance"
     flag = "🔴" if horde else "🔵" if alliance else "🏳️"
@@ -75,6 +106,9 @@ def build_embed(card: CharacterCard, guild_name: str, region: str, note: str = "
         ),
         inline=False,
     )
+    if before_60 is not None:
+        embed.add_field(name="☠️ Deaths before 60", value=before_60[0], inline=False)
+        embed.add_field(name="📜 Quests Completed before 60", value=before_60[1], inline=False)
     if card.slug:
         url = armory_url(region, card.ruleset, card.name)
         embed.add_field(name="🔗 Armory", value=f"[View {card.name} on the Armory]({url})", inline=False)
@@ -211,7 +245,8 @@ class PlayerStats(commands.GroupCog, group_name="player", group_description="Loo
         note = f"\nAlt of <@{alt_of}>" if alt_of else ""
         region = guild["ingame_link"].split(":", 1)[0]
         tenure = await guild_tenure(self.bot.db, guild["id"], name, entry.key)
-        return build_embed(card, roster.label.rsplit(" [", 1)[0], region, note, tenure)
+        before_60 = await road_to_60(self.bot.db, guild["id"], entry, card.level)
+        return build_embed(card, roster.label.rsplit(" [", 1)[0], region, note, tenure, before_60)
 
 
 async def setup(bot):

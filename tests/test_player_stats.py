@@ -345,3 +345,45 @@ def test_time_in_guild_on_card_and_whois(monkeypatch):
         assert "· in the guild at least 13 days (tracked since 2026-11-01)" in i.response.send_message.call_args.args[0]
 
     run(go())
+
+
+def test_deaths_and_quests_before_60_with_ranks():
+    async def go():
+        env, row, users = await world()
+        cog = PlayerStats(env.bot)
+        gid = row["id"]
+        # Recorded when each character reached 60: Jaina fewest deaths, Thunder most quests.
+        await env.db.add_level60(gid, "jaina-proudmoore", "Jaina Proudmoore", 5, 700, True, 301, False, {})
+        await env.db.add_level60(gid, "thunder-starlord", "Thunder Starlord", 12, 800, False, 300, False, {})
+        await env.db.add_level60(gid, "someone-else", "Someone Else", 40, 100, True, None, False, {})
+
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, None)
+        _, f = card_text(i)
+        assert f["☠️ Deaths before 60"] == (
+            "**12** (includes battleground deaths)\n🏆 #2 of 3 on the Hall of Fewest Deaths"
+        )
+        assert f["📜 Quests Completed before 60"] == "**800**\n📜 #1 of 3 for most quests"
+
+    run(go())
+
+
+def test_before_60_for_characters_without_a_record():
+    async def go():
+        env, row, users = await world()
+        cog = PlayerStats(env.bot)
+
+        # Level 60 on the roster but never seen reaching it.
+        i = env.interaction(users[300])
+        await cog.stats.callback(cog, i, None, None)
+        _, f = card_text(i)
+        assert f["☠️ Deaths before 60"] == "Not recorded: they were already 60 before tracking began."
+        assert f["📜 Quests Completed before 60"] == f["☠️ Deaths before 60"]
+
+        # Still levelling.
+        i = env.interaction(users[301])
+        await cog.stats.callback(cog, i, None, None)
+        _, f = card_text(i)
+        assert f["☠️ Deaths before 60"] == "Not level 60 yet. Recorded when they reach it."
+
+    run(go())
