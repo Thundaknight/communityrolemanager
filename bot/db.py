@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -235,9 +235,21 @@ CREATE TABLE level60 (
 # v10: honorable kills before 60, stored with each level-60 record. Characters recorded before this have NULL.
 _SCHEMA_V10 = "ALTER TABLE level60 ADD COLUMN honorable_kills INTEGER;"
 
+# v11: Battle.net only lists a battleground-death statistic once it is earned, so a record saved without
+# one had no battleground deaths and its death count was already outside them. Earlier versions marked
+# those records "includes battleground deaths"; correct the flag.
+_SCHEMA_V11 = "UPDATE level60 SET bg_known = 1 WHERE bg_known = 0;"
+
+# v12: champion roles, one per level-60 leaderboard, held by whoever is top of that board.
+_SCHEMA_V12 = """
+ALTER TABLE guilds ADD COLUMN death_champion_role_id INTEGER;
+ALTER TABLE guilds ADD COLUMN quest_champion_role_id INTEGER;
+ALTER TABLE guilds ADD COLUMN honor_champion_role_id INTEGER;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
-    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10,
+    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12,
 }
 
 # Columns /guild commands are allowed to change.
@@ -254,6 +266,9 @@ GUILD_EDITABLE = {
     "welcome_message",
     "panel_channel_id",
     "panel_message_id",
+    "death_champion_role_id",
+    "quest_champion_role_id",
+    "honor_champion_role_id",
 }
 
 

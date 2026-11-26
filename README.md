@@ -230,6 +230,7 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/guild list`, `/guild remove` | Admin | List guilds; delete one after confirmation |
 | `/guild welcome`, `/guild info` | Officer+, Admin | Edit the welcome message; view settings |
 | `/guild dailycheck guild enabled` | Officer+, Admin | Turn that guild's daily roster check on or off. `/rostercheck` still works when it is off |
+| `/guild champions guild [death_role] [questing_role] [pvp_role] [clear]` | Admin | Set the champion roles for a WoW: Forever guild's level-60 leaderboards, all in one command: `death_role` = top of the Hall of Fewest Deaths (**WoW Champion of Death**), `questing_role` = most quests at 60 (**WoW Questing Champion**), `pvp_role` = most honorable kills at 60 (**WoW PVP Champion**). Set one, two or all three; `clear` stops using them. Reports who holds each role now. Use roles made just for this (see below) |
 | `/officer add`, `/officer remove` | Officer+, Admin | Assign or unassign ordinary officers |
 | `/officer level` | Admin | Raise to Officer+ or lower back to officer |
 | `/officer list` | Officer, Officer+, Admin | Show a guild's officers |

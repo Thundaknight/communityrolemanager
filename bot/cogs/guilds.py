@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from ..champions import CHAMPIONS, holder_of, sync_champions
 from ..checkers import CheckError, LinkMismatch, get_checker, get_roster
 from ..common import (
     DEFAULT_WELCOME,
@@ -287,6 +288,71 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         # De-duplicate repeated warnings from many members.
         await interaction.followup.send(with_warnings(text, list(dict.fromkeys(warnings))[:10]), ephemeral=True)
 
+    @app_commands.command(name="champions", description="Set the roles for the level-60 leaderboard champions")
+    @app_commands.describe(
+        death_role="Role for the top of the Hall of Fewest Deaths (WoW Champion of Death)",
+        questing_role="Role for the player with the most quests at 60 (WoW Questing Champion)",
+        pvp_role="Role for the player with the most honorable kills at 60 (WoW PVP Champion)",
+        clear="Stop using champion roles for this guild (the roles themselves stay in Discord)",
+    )
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def champions(
+        self,
+        interaction: discord.Interaction,
+        guild: str,
+        death_role: Optional[discord.Role] = None,
+        questing_role: Optional[discord.Role] = None,
+        pvp_role: Optional[discord.Role] = None,
+        clear: bool = False,
+    ):
+        await require_admin(self.bot, interaction)
+        row = await require_guild(self.bot, interaction, guild)
+        if row["checker"] != "wowforever":
+            raise BotError(f"Champion roles are for WoW: Forever guilds, and **{row['name']}** isn't one.")
+        picked = {"death_champion_role_id": death_role, "quest_champion_role_id": questing_role, "honor_champion_role_id": pvp_role}
+        chosen = {col: role for col, role in picked.items() if role is not None}
+        if clear and chosen:
+            raise BotError("Choose either new roles or `clear`, not both.")
+        if not chosen and not clear:
+            raise BotError("Pick at least one role to set, or use `clear`.")
+        if len({r.id for r in chosen.values()}) != len(chosen):
+            raise BotError("Each leaderboard needs its own role.")
+        # The bot takes a champion role away from everyone but the current champion, so it must never be a
+        # role that means something else (membership, officers, or another guild's champion).
+        in_use: set[int] = set()
+        for other in await self.bot.db.list_guilds(interaction.guild_id):
+            full = await self.bot.db.get_guild_by_id(other["id"])
+            in_use |= {full[c] for c in ("member_role_id", "officer_role_id", "officer_plus_role_id", "initiate_role_id") if full[c]}
+            if full["id"] != row["id"]:
+                in_use |= {full[c.column] for c in CHAMPIONS if full[c.column]}
+        for role in chosen.values():
+            if role.is_default() or role.managed:
+                raise BotError(f"{role.mention} can't be used: it is @everyone or managed by an integration.")
+            if role.id in in_use:
+                raise BotError(
+                    f"{role.mention} is already used as a member, officer, initiate or champion role. The bot removes a "
+                    "champion role from everyone except the current champion, so pick a role made just for this."
+                )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        changes: dict = {col: role.id for col, role in chosen.items()}
+        if clear:
+            changes = {c.column: None for c in CHAMPIONS}
+        await self.bot.db.update_guild(row["id"], **changes)
+        full = await self.bot.db.get_guild_by_id(row["id"])
+        warnings = hierarchy_warnings(interaction.guild, chosen.values())
+        warnings += await sync_champions(self.bot, interaction.guild, full, f"Champion roles set by {interaction.user}")
+        lines = []
+        for champion in CHAMPIONS:
+            role_id = full[champion.column]
+            if not role_id:
+                lines.append(f"**{champion.title}**: not set")
+                continue
+            _, holder = await holder_of(self.bot, interaction.guild, full, champion)
+            lines.append(f"**{champion.title}**: {_role(role_id)}, held by {holder.mention if holder else 'nobody yet'}")
+        await audit(self.bot, interaction.guild, interaction.user, "Champion roles changed", guild_display(row), "\n".join(lines))
+        text = f"Champion roles for **{row['name']}**:\n" + "\n".join(lines)
+        await interaction.followup.send(with_warnings(text, list(dict.fromkeys(warnings))[:10]), ephemeral=True)
+
     @app_commands.command(name="channels", description="Set a guild's application, welcome and officer channels")
     @app_commands.describe(
         applications="Where application messages are posted for officers",
@@ -472,6 +538,8 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         embed.add_field(name="Officer role", value=_role(row["officer_role_id"]))
         embed.add_field(name="Officer+ role", value=_role(row["officer_plus_role_id"]))
         embed.add_field(name="Initiate role (removed on approval)", value=_role(row["initiate_role_id"]))
+        for champion in CHAMPIONS:
+            embed.add_field(name=champion.title, value=_role(row[champion.column]))
         embed.add_field(name="Applications", value=_channel(row["applications_channel_id"]))
         embed.add_field(name="Welcome", value=_channel(row["welcome_channel_id"]))
         embed.add_field(name="Officer channel", value=_channel(row["officer_channel_id"]))

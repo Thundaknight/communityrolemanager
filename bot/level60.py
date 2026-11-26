@@ -17,6 +17,7 @@ from typing import Any, Optional, Sequence
 
 import discord
 
+from .champions import champion_lines
 from .checkers import Roster, RosterEntry, normalize_name
 
 LEVEL_CAP = 60
@@ -171,10 +172,12 @@ def standing_text(board: Sequence, rank: int) -> str:
 def build_announcement(
     board: Sequence, rank: int, guild_name: str, rng: Optional[random.Random] = None,
     quest_board: Optional[Sequence] = None, honor_board: Optional[Sequence] = None,
+    champions: Optional[Sequence[tuple[str, Optional[int]]]] = None,
 ) -> discord.Embed:
     """The "LEVEL 60 REACHED" post for the character at `rank` (1-based) on `board` (fewest deaths first).
     `quest_board` and `honor_board` are the same characters sorted most quests / most honorable kills first;
-    without them only the counts are shown."""
+    without them only the counts are shown. `champions` is (title, role id) for each board the character now
+    leads; it adds a champion line that tags the role."""
     me = board[rank - 1]
     info = info_of(me)
     total = len(board)
@@ -197,6 +200,8 @@ def build_announcement(
         name="⚔️ Honorable kills before 60",
         value=_ranked_text(me, honor_board, "honorable_kills", honor_standing_text), inline=False,
     )
+    if champions:
+        embed.add_field(name="👑 Champion", value=champion_lines(list(champions)), inline=False)
     embed.add_field(name="​", value=f"*{flavor_line(rank, total, me['deaths'], rng)}*", inline=False)
     embed.set_footer(text=f"Ranked by fewest deaths before 60 · {guild_name}")
     return embed

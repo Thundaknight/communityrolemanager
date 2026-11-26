@@ -11,6 +11,7 @@ from bot import checkers
 from bot.checkers import Roster, RosterEntry
 from bot.checkers.wowforever import LevelRecord, parse_deaths
 from bot.cogs.alts import Alts
+from bot.cogs.guilds import Guilds
 from bot.cogs.level60 import Level60
 from bot.cogs.player import PlayerStats
 from bot.cogs.players import Players
@@ -201,8 +202,10 @@ def test_deathboard_lines():
 def test_deaths_exclude_battlegrounds(monkeypatch):
     d = parse_deaths(stats_body(80, bg=12))
     assert (d.total, d.battleground, d.bg_known, d.outside_battlegrounds) == (80, 12, True, 68)
+    # No battleground statistic at all: Battle.net lists a statistic only once it is earned, so there
+    # were no battleground deaths and the total is already outside them.
     d = parse_deaths(stats_body(80, bg=None))
-    assert d.bg_known is False and d.outside_battlegrounds == 80
+    assert d.bg_known is True and d.battleground == 0 and d.outside_battlegrounds == 80
     assert parse_deaths({"categories": []}).outside_battlegrounds is None
     # An overall battleground statistic already includes the per-battleground ones: never subtract both.
     both = stats_body(80, bg=5)
@@ -651,6 +654,183 @@ def test_schema_v10_adds_the_column_to_an_old_database(tmp_path):
         db = await Database.open(path)
         cols = {r[1] for r in await db._all("PRAGMA table_info(level60)")}
         assert "honorable_kills" in cols
+        await db.close()
+
+    run(go())
+
+
+def test_schema_v11_corrects_the_battleground_flag(tmp_path):
+    import sqlite3
+    from bot.db import Database, MIGRATIONS
+
+    async def go():
+        path = str(tmp_path / "old.db")
+        con = sqlite3.connect(path)
+        for v in range(1, 11):
+            con.executescript(MIGRATIONS[v])
+            con.execute(f"PRAGMA user_version = {v}")
+        con.execute("INSERT INTO games (server_id, name, checker, join_fields, created_at) VALUES (1, 'WoW', 'wowforever', '[]', 'x')")
+        con.execute("INSERT INTO guilds (server_id, game_id, name, member_role_id, officer_role_id, created_at) VALUES (1, 1, 'G', 1, 2, 'x')")
+        con.execute(
+            "INSERT INTO level60 (guild_id, char_key, ingame_name, deaths, bg_known, reached_at) "
+            "VALUES (1, 'a-b', 'A B', 12, 0, 'x')"
+        )
+        con.commit()
+        con.close()
+        db = await Database.open(path)
+        assert (await db.get_level60(1, "a-b"))["bg_known"] == 1
+        await db.close()
+
+    run(go())
+
+
+# ---- champion roles ---------------------------------------------------------------------------------
+DEATH_ROLE, QUEST_ROLE, HONOR_ROLE = 501, 502, 503
+
+
+def champs(member):
+    """The champion roles a member holds (ignores the guild's member role)."""
+    return [r for r in member.role_ids() if r >= 500]
+
+
+async def champion_world(bnet):
+    env, row, cog = await world(bnet)
+    guilds, players = Guilds(env.bot), Players(env.bot)
+    users = {}
+    for uid, (n, sn) in {300: ("Ann", "Climber"), 301: ("Bob", "Climber"), 302: ("Cy", "Climber")}.items():
+        users[uid] = FakeMember(env.guild, uid)
+        bnet.add(n, sn, 59, deaths={300: 10, 301: 30, 302: 20}[uid], quests={300: 100, 301: 300, 302: 200}[uid],
+                 hk={300: 5, 301: 50, 302: 500}[uid])
+        await players.addplayer.callback(players, env.interaction(env.admin), n, "Wardens", users[uid], sn)
+    g = env.guild
+    await guilds.champions.callback(
+        guilds, env.interaction(env.admin), "Wardens (WoW Forever)", g.role(DEATH_ROLE), g.role(QUEST_ROLE), g.role(HONOR_ROLE)
+    )
+    await cog.scan_guild(env.guild, row["id"])       # baseline: everyone is 59
+    return env, row, cog, users
+
+
+def test_champion_roles_follow_the_top_spot(bnet):
+    async def go():
+        env, row, cog, users = await champion_world(bnet)
+        # Ann reaches 60 first: she leads all three boards, gets all three roles, and the announcement says so.
+        bnet.chars["ann-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[300]) == [DEATH_ROLE, QUEST_ROLE, HONOR_ROLE]
+        text = embed_text(posts(env)[-1][1]["embed"])
+        assert "👑 Champion" in text
+        for title, role in (("WoW Champion of Death", DEATH_ROLE), ("WoW Questing Champion", QUEST_ROLE), ("WoW PVP Champion", HONOR_ROLE)):
+            assert f"You're now the current **{title}** <@&{role}>" in text
+        # Bob reaches 60 with more quests and more honorable kills: he takes those two roles from Ann, who keeps death.
+        bnet.chars["bob-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[300]) == [DEATH_ROLE]
+        assert champs(users[301]) == [QUEST_ROLE, HONOR_ROLE]
+        text = embed_text(posts(env)[-1][1]["embed"])
+        assert "<@&502>" in text and "WoW Questing Champion" in text and "WoW PVP Champion" in text
+        assert "WoW Champion of Death" not in text
+        # Cy has the most honorable kills: that role moves again.
+        bnet.chars["cy-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[302]) == [HONOR_ROLE]
+        assert champs(users[301]) == [QUEST_ROLE]
+        assert champs(users[300]) == [DEATH_ROLE]
+
+    run(go())
+
+
+def test_champion_who_is_not_registered_or_left_discord_holds_no_role(bnet):
+    async def go():
+        env, row, cog, users = await champion_world(bnet)
+        bnet.add("Zed", "Stranger", 59, deaths=1, quests=999, hk=999)      # in the guild, not registered
+        await cog.scan_guild(env.guild, row["id"])
+        bnet.chars["ann-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[300]) == [DEATH_ROLE, QUEST_ROLE, HONOR_ROLE]
+        bnet.chars["zed-stranger"]["level"] = 60                              # takes every board, but has no Discord user
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[300]) == []                                    # Ann was dethroned, nobody takes the roles
+        text = embed_text(posts(env)[-1][1]["embed"])
+        assert "You're now the current **WoW Champion of Death** <@&501>" in text   # still announced
+        # An announcement without configured roles still names the title but tags nothing.
+        await env.db.update_guild(row["id"], death_champion_role_id=None)
+        full = await env.db.get_guild_by_id(row["id"])
+        assert full["death_champion_role_id"] is None
+
+    run(go())
+
+
+def test_alt_champion_gives_the_role_to_its_owner(bnet):
+    async def go():
+        env, row, cog, users = await champion_world(bnet)
+        alts = Alts(env.bot)
+        bnet.add("Ann", "Alt", 59, deaths=0, quests=5000, hk=0)
+        await alts.add.callback(alts, env.interaction(users[300]), "Wardens", "Ann Alt", None, None)
+        await cog.scan_guild(env.guild, row["id"])
+        bnet.chars["ann-alt"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[300]) == [DEATH_ROLE, QUEST_ROLE, HONOR_ROLE]   # the alt is alone on every board
+
+    run(go())
+
+
+def test_champions_command_checks_and_reports(bnet):
+    async def go():
+        env, row, cog, users = await champion_world(bnet)
+        guilds = Guilds(env.bot)
+        i = env.interaction(env.admin)
+        # Setting the roles reports who holds them now.
+        await guilds.champions.callback(guilds, i, "Wardens (WoW Forever)", env.guild.role(DEATH_ROLE), None, None)
+        text = i.followup.send.call_args.args[0]
+        assert "**WoW Champion of Death**: <@&501>, held by nobody yet" in text
+        # Roles that mean something else are refused, so the bot can never strip a member or officer role.
+        for role in (10, 20, 30):
+            with pytest.raises(BotError, match="already used"):
+                await guilds.champions.callback(guilds, env.interaction(env.admin), "Wardens (WoW Forever)", env.guild.role(role), None, None)
+        with pytest.raises(BotError, match="own role"):
+            await guilds.champions.callback(guilds, env.interaction(env.admin), "Wardens (WoW Forever)", env.guild.role(510), env.guild.role(510), None)
+        with pytest.raises(BotError, match="at least one"):
+            await guilds.champions.callback(guilds, env.interaction(env.admin), "Wardens (WoW Forever)", None, None, None)
+        with pytest.raises(BotError, match="Only server admins"):
+            await guilds.champions.callback(guilds, env.interaction(users[300]), "Wardens (WoW Forever)", env.guild.role(DEATH_ROLE), None, None)
+        # clear stops all three.
+        await guilds.champions.callback(guilds, env.interaction(env.admin), "Wardens (WoW Forever)", None, None, None, True)
+        full = await env.db.get_guild_by_id(row["id"])
+        assert [full[c] for c in ("death_champion_role_id", "quest_champion_role_id", "honor_champion_role_id")] == [None] * 3
+
+    run(go())
+
+
+def test_setting_roles_hands_them_to_the_current_champions(bnet):
+    async def go():
+        env, row, cog, users = await champion_world(bnet)
+        guilds = Guilds(env.bot)
+        await guilds.champions.callback(guilds, env.interaction(env.admin), "Wardens (WoW Forever)", None, None, None, True)
+        bnet.chars["ann-climber"]["level"] = 60
+        await cog.scan_guild(env.guild, row["id"], rng())
+        assert champs(users[300]) == []                                    # no roles configured: nothing handed out
+        assert "👑 Champion" not in embed_text(posts(env)[-1][1]["embed"]) or "<@&" not in embed_text(posts(env)[-1][1]["embed"])
+        await guilds.champions.callback(guilds, env.interaction(env.admin), "Wardens (WoW Forever)", env.guild.role(DEATH_ROLE), env.guild.role(QUEST_ROLE), None)
+        assert champs(users[300]) == [DEATH_ROLE, QUEST_ROLE]
+
+    run(go())
+
+
+def test_schema_v12_adds_the_champion_columns(tmp_path):
+    import sqlite3
+    from bot.db import Database, MIGRATIONS
+
+    async def go():
+        path = str(tmp_path / "v11.db")
+        con = sqlite3.connect(path)
+        for v in range(1, 12):
+            con.executescript(MIGRATIONS[v])
+            con.execute(f"PRAGMA user_version = {v}")
+        con.commit()
+        con.close()
+        db = await Database.open(path)
+        cols = {r[1] for r in await db._all("PRAGMA table_info(guilds)")}
+        assert {"death_champion_role_id", "quest_champion_role_id", "honor_champion_role_id"} <= cols
         await db.close()
 
     run(go())

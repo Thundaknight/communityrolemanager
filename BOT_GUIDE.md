@@ -41,6 +41,7 @@ update any section the change affects.**
 | **Alts** | Players can register extra characters under their main. Alts show in rosters and lookups and are removed with the main. |
 | **Lookups** | `/whois` by member or in-game name (mains and alts), `/mynames` for your own registrations, `/player stats` character cards for WoW: Forever. |
 | **Roster checks** | Every application shows whether the character is really in the in-game guild. `/rostercheck` compares Discord roles, the bot's roster and the in-game roster on demand. |
+| **Champion roles** | The top player on each level-60 leaderboard (fewest deaths, most quests, most honorable kills) holds a role that moves automatically; `/guild champions` sets the three roles. |
 | **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
 | **Daily checks** | Once a day, posts mismatches to each guild's officer channel, and (STFC, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
@@ -257,6 +258,7 @@ Leave it empty for STFC and EVE.
 | `/guild panel guild channel` | Admin | Post the Join/Leave panel; replaces the guild's previous panel. |
 | `/guild welcome guild` | Officer+, Admin | Edit the welcome message (opens an editor with a preview and placeholder list). |
 | `/guild dailycheck guild enabled` | Officer+, Admin | Turn the daily roster check on or off. `/rostercheck` still works when off. |
+| `/guild champions guild [death_role] [questing_role] [pvp_role] [clear]` | Admin | Set the champion roles for a WoW: Forever guild's level-60 leaderboards, all in one command: `death_role` = top of the Hall of Fewest Deaths (**WoW Champion of Death**), `questing_role` = most quests at 60 (**WoW Questing Champion**), `pvp_role` = most honorable kills at 60 (**WoW PVP Champion**). Set one, two or all three; `clear` stops using them. Reports who holds each role now. Use roles made just for this (see below) |
 | `/guild info guild` | Officer+, Admin | Show settings, link, roles, channels, officers and welcome message. |
 | `/guild list` | Admin | List all guilds. |
 | `/guild remove guild` | Admin | Delete a guild and its records after confirmation; Discord roles are left in place. |
@@ -398,14 +400,25 @@ character's level.
   ranked). The player is pinged if registered and still in the server; an alt pings its owner.
 - **Quest ranking:** the post also shows where they stand on a most-quests board (top three plus their own spot), counted when the character reached 60; equal counts: first to 60 ranks higher. A character with no quest count is left off that board. `/questboard` shows the top three plus the person running it.
 - **Honorable kills ranking:** the post also shows the character's honorable kills before 60 (the "Total Honorable Kills" statistic) with their place on a most-honorable-kills board, same rules as the quest board. Characters announced before this was added have no count and are left off. `/honorboard` shows the top three plus the person running it.
+- **Champion roles:** each leaderboard's top spot can hold a Discord role (set with `/guild champions`):
+  **WoW Champion of Death** (fewest deaths), **WoW Questing Champion** (most quests) and **WoW PVP Champion**
+  (most honorable kills). The bot gives the role to the player who is top of the board and takes it from
+  everyone else, right after each new level-60 record and again on every 15-minute scan. When the new level 60
+  takes a top spot, the announcement adds a "👑 Champion" line ("You're now the current WoW Questing Champion")
+  and tags the role (a tag in an embed never pings anyone). An alt's win goes to its owner. If the top
+  character is not registered, or their owner has left the server, nobody holds the role. **Use roles made
+  just for this:** the bot removes a champion role from everyone but the current champion, so `/guild champions`
+  refuses member, officer, initiate and other guilds' champion roles, `@everyone` and integration roles. The
+  bot needs Manage Roles and its own role must sit above the champion roles.
 - **Ranking:** fewest deaths first, counted at the moment the character reached 60. Equal deaths: the
   one who got there first ranks higher. Alts are ranked as separate characters. Players who later
   leave the guild stay on the board. `/deathboard` shows the whole list.
 - **Safety:** a failed roster or statistics lookup never loses anyone; the character is picked up on a
   later scan. If the post itself fails, it is retried on the next scan. Nothing is posted twice.
 - **Deaths and battlegrounds:** Blizzard has not documented Forever's statistics. The bot reads
-  "Total deaths" and subtracts battleground death statistics it can recognise. If it finds none, the
-  announcement says "(includes battleground deaths)". Run the `--stats` test above and, if names
+  "Total deaths" and subtracts battleground death statistics it can recognise. Battle.net only lists a
+  statistic once it is earned, so a character with no battleground death statistic has had none and the
+  total is used as is. Run the `--stats` test above and, if names
   differ, set `DEATHS_STAT` / `DEATHS_BG_STATS` / `QUESTS_STAT` in `.env`.
 
 ---
@@ -465,6 +478,7 @@ Layout:
 | `bot/common.py` | Permissions, role changes, audit log |
 | `bot/tenure.py` | Roster snapshots and time-in-guild |
 | `bot/level60.py` | Level-60 rules: who counts, ranking, flavor lines, announcement layout |
+| `bot/champions.py` | Champion roles: who holds each leaderboard's role and keeping the roles in sync |
 | `bot/comlink_proc.py` | Runs the built-in swgoh-comlink |
 | `bot/cogs/` | One file per command group: `settings`, `games`, `guilds`, `officers`, `applications` (join flow), `players` (roster tools, `/whois`, `/linkname`), `alts`, `player` (`/player stats`), `rostercheck` (daily and on-demand checks), `level60` (15-minute scan and `/deathboard`) |
 | `bot/checkers/` | One file per game API: `stfc`, `swgoh`, `wowforever`, `eve` |
@@ -477,6 +491,22 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-11-26 (champion roles)
+- New: champion roles for the level-60 leaderboards. New admin command `/guild champions guild [death_role]
+  [questing_role] [pvp_role] [clear]` sets the role for each board in one command. The top spot on the Hall of
+  Fewest Deaths, the quest board and the honorable kills board holds its role (**WoW Champion of Death**,
+  **WoW Questing Champion**, **WoW PVP Champion**); the role moves automatically when someone takes the top
+  spot. When a new level 60 takes a top spot, the announcement adds a "👑 Champion" line and tags the role.
+  `/guild info` shows the roles.
+- Setup: create three roles, put the bot's role above them, give it Manage Roles, then run `/guild champions`.
+  Pull and rebuild; the v12 migration adds three columns to `guilds`.
+
+### 2026-11-25 (battleground deaths fix)
+- Fixed: "(includes battleground deaths)" was shown for characters with no battleground deaths. Battle.net
+  only lists a statistic once it is earned, so a missing battleground death statistic means zero, and the
+  total is already outside battlegrounds. Affects `/player stats`, the level-60 announcement and
+  `/deathboard`. The v11 migration corrects the flag on records already saved. Pull and rebuild.
 
 ### 2026-11-25 (`/player stats`: deaths, quests and honorable kills before 60)
 - Changed: `/player stats` now shows **Deaths before 60**, **Quests Completed before 60** and **Honorable Kills

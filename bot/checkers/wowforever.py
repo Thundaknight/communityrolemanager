@@ -151,7 +151,9 @@ BATTLEGROUND_WORDS = ("battleground", "alterac valley", "warsong gulch", "arathi
 class Deaths:
     total: Optional[int]
     battleground: int = 0
-    bg_known: bool = False          # at least one battleground death statistic was found
+    # True whenever the total is known. Battle.net only lists a statistic once it is earned, so a
+    # character with no battleground death statistic has had none and `total` is already outside them.
+    bg_known: bool = False
     counted: list[str] = field(default_factory=list)   # names subtracted, for the probe
 
     @property
@@ -186,7 +188,7 @@ def parse_deaths(data: Any) -> Deaths:
         if overall:
             found = overall
     return Deaths(
-        total=total, battleground=sum(q for _, q in found), bg_known=bool(found), counted=[n for n, _ in found]
+        total=total, battleground=sum(q for _, q in found), bg_known=total is not None, counted=[n for n, _ in found]
     )
 
 

@@ -21,6 +21,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from ..champions import CHAMPIONS, sync_champions
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
 from ..common import BotError, guild_autocomplete, is_admin, require_guild
 from ..level60 import build_announcement, deathboard_lines, entry_key, find_new_sixties, honorboard_summary, levels_of, questboard_summary
@@ -122,9 +123,19 @@ class Level60(commands.Cog):
                 honorable_kills=record.honorable_kills,
             )
             if row_id is not None:
+                # Hand over the champion roles first, so the announcement can say who holds them.
+                await self.sync_roles(discord_guild, row)
                 posted += await self.announce(discord_guild, channel, row, row_id, rng)
         await db.save_level_scan(guild_id, link, levels)
+        await self.sync_roles(discord_guild, row)   # also catches a champion who left the server
         return posted
+
+    async def sync_roles(self, discord_guild, row) -> None:
+        try:
+            for warning in await sync_champions(self.bot, discord_guild, row):
+                log.warning("Champion roles in %s: %s", row["name"], warning)
+        except Exception:
+            log.exception("Champion role update failed for %s", row["name"])
 
     async def announce(self, discord_guild, channel, row, row_id: int, rng=None) -> int:
         """Post the announcement for one recorded character. Returns 1 when it went out."""
@@ -142,8 +153,13 @@ class Level60(commands.Cog):
         if ping:
             content = f"🎉 Congratulations <@{user_id}>!"
             mentions = discord.AllowedMentions(users=[discord.Object(id=user_id)])
+        boards = {"deaths": board, "quests": quest_board, "honor": honor_board}
+        champions = [(c.title, row[c.column]) for c in CHAMPIONS if boards[c.kind] and boards[c.kind][0]["id"] == row_id]
         try:
-            await channel.send(content, embed=build_announcement(board, rank, row["name"], rng, quest_board, honor_board), allowed_mentions=mentions)
+            await channel.send(
+                content, embed=build_announcement(board, rank, row["name"], rng, quest_board, honor_board, champions),
+                allowed_mentions=mentions,
+            )
         except discord.HTTPException as exc:
             log.warning("Could not post the level 60 announcement for %s: %s", me["ingame_name"], exc)
             return 0
