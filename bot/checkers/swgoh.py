@@ -16,6 +16,8 @@ Try it from the command line:
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 from typing import Any, Awaitable, Callable, Optional
@@ -23,6 +25,8 @@ from typing import Any, Awaitable, Callable, Optional
 import aiohttp
 
 from . import CheckError, Checker, LinkMismatch, Roster, RosterEntry, register
+
+log = logging.getLogger("rolebot.swgoh")
 
 _GUILD_ID = r"[A-Za-z0-9_-]{20,24}"
 # Rank within the guild. These meanings are not in Comlink's docs; unknown values show no rank.
@@ -60,6 +64,9 @@ async def comlink_post(path: str, payload: dict) -> Optional[dict]:
                 if resp.status in (401, 403):
                     raise CheckError("Comlink refused the request (are its HMAC keys switched on?)")
                 if 400 <= resp.status < 500:
+                    # Comlink's error text says whether the game didn't answer or the request was bad.
+                    body = (await resp.text())[:300]
+                    log.warning("Comlink answered HTTP %s to %s: %s", resp.status, path, body)
                     return None
                 if resp.status != 200:
                     raise CheckError(f"Comlink answered HTTP {resp.status}")
@@ -76,8 +83,13 @@ class SwgohChecker(Checker):
     tracks_departures = True
     link_help = "Give the guild's ID (the code in its swgoh.gg address) or the 9-digit ally code of anyone in the guild."
 
-    def __init__(self, post: Optional[Callable[[str, dict], Awaitable[Optional[dict]]]] = None):
+    def __init__(
+        self,
+        post: Optional[Callable[[str, dict], Awaitable[Optional[dict]]]] = None,
+        retry_delay: float = 10.0,
+    ):
         self._post = post or comlink_post
+        self._retry_delay = retry_delay  # wait before the one retry of a failed /guild lookup
         self._player_ids: dict[str, str] = {}  # ally code -> player ID; neither ever changes
 
     # ---- linking --------------------------------------------------------
@@ -118,7 +130,12 @@ class SwgohChecker(Checker):
 
     async def fetch(self, link: str) -> Roster:
         link = await self.resolve_link(link)
-        data = await self._post("/guild", {"guildId": link, "includeRecentGuildActivityInfo": True})
+        payload = {"guildId": link, "includeRecentGuildActivityInfo": True}
+        data = await self._post("/guild", payload)
+        if data is None:
+            # Usually the game's servers not answering for a moment; one retry saves a skipped daily check.
+            await asyncio.sleep(self._retry_delay)
+            data = await self._post("/guild", payload)
         if data is None:
             raise CheckError("Comlink couldn't load that guild (wrong guild ID, or the game's servers didn't answer)")
         guild = data.get("guild", data)  # some versions wrap the record in "guild"

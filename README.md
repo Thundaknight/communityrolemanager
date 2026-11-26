@@ -151,6 +151,9 @@ SWGOH guild asks for it, and `/addplayer` takes it in `extra`. A player register
 ally code is matched by name instead. Applications, the daily check and `/rostercheck` then work
 the same way as for STFC.
 
+If Comlink fails to load the guild, the bot waits 10 seconds and tries once more before reporting
+"Comlink couldn't load that guild". Comlink's own reason is logged as `rolebot.swgoh: Comlink answered HTTP ...`.
+
 Test it from the server (first value: guild ID or a member's ally code; second: the ally code to
 look up):
 

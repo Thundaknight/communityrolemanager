@@ -25,7 +25,7 @@ from discord.ext import commands, tasks
 from ..checkers import CheckError, Roster, get_checker, get_roster, normalize_name
 from ..tenure import build_snapshot, snapshot_of, tenure_text, today as _today
 from .players import RosterView
-from ..common import BotError, guild_autocomplete, is_officer_or_admin, require_guild
+from ..common import BotError, guild_autocomplete, guild_display, is_officer_or_admin, require_guild
 
 log = logging.getLogger("rolebot")
 
@@ -98,7 +98,7 @@ async def compare(bot, guild: discord.Guild, guild_row, fresh: bool = True) -> C
         result.api_note = f"In-game comparison skipped: {exc}."
         return result
     except Exception as exc:
-        log.exception("Roster comparison crashed for %s", guild_row["name"])
+        log.exception("Roster comparison crashed for %s", guild_display(guild_row))
         result.api_note = f"In-game comparison skipped: {type(exc).__name__}."
         return result
 
@@ -280,7 +280,7 @@ class RosterCheck(commands.Cog):
                     await channel.send(format_report(full, c, detailed=False), allowed_mentions=discord.AllowedMentions.none())
                     sent += 1
                 except discord.HTTPException as exc:
-                    log.warning("Could not post roster check for %s: %s", full["name"], exc)
+                    log.warning("Could not post roster check for %s: %s", guild_display(full), exc)
             # Second check: who joined and who left the guild in game since yesterday's snapshot.
             sent += await self.check_changes(full, channel)
             posted += sent
@@ -301,7 +301,7 @@ class RosterCheck(commands.Cog):
         except CheckError:
             return 0  # the comparison above already reported the failed lookup
         except Exception:
-            log.exception("Guild change check could not fetch the roster for %s", full["name"])
+            log.exception("Guild change check could not fetch the roster for %s", guild_display(full))
             return 0
         if not api.complete or not api.entries:
             return 0  # an empty answer is treated as a bad lookup, never as everyone leaving
@@ -331,7 +331,7 @@ class RosterCheck(commands.Cog):
                 posted = 1
             except discord.HTTPException as exc:
                 # Keep the old snapshot so tomorrow's run reports the same changes again.
-                log.warning("Could not post guild changes for %s: %s", full["name"], exc)
+                log.warning("Could not post guild changes for %s: %s", guild_display(full), exc)
                 return 0
         await self.bot.db.save_snapshot(full["id"], full["ingame_link"], current)
         return posted
@@ -350,7 +350,7 @@ class RosterCheck(commands.Cog):
                     if entry is not None:
                         owners[id(entry)] = (r["user_id"], is_alt)
         except Exception:  # without owners the report falls back to matching registered names
-            log.warning("Could not match registered players for the guild change report of %s", full["name"])
+            log.warning("Could not match registered players for the guild change report of %s", guild_display(full))
         return owners
 
     @app_commands.guild_only()

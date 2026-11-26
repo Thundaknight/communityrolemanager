@@ -359,7 +359,8 @@ Notes:
 
 - **STFC:** the link is refused if stfc.pro shows the alliance on a different server, and every
   check repeats that test. Members listed under another home server still match and are flagged.
-- **SWGOH:** requires `ENABLE_COMLINK=true`. Not yet tested against a live Comlink.
+- **SWGOH:** requires `ENABLE_COMLINK=true`. Confirmed working against the built-in Comlink
+  (Nov 2026). A failed guild lookup is retried once after 10 seconds before it is reported.
 - **WoW: Forever:** Blizzard had not documented the API when this was built (Nov 2026); the
   layout is a best guess. Characters only appear from level 10 and after logging out.
 - **EVE:** CCP data can lag up to about an hour. Confirms the character is in the corp, not that
@@ -443,11 +444,11 @@ Channel mentions such as `<#123456789>` can be pasted in as they are.
 | --- | --- |
 | Bot won't start: `DISCORD_TOKEN is not set.` | Fill in `.env`, then `docker compose up -d`. |
 | Bot doesn't give or remove roles | Its role is below the role it manages; move it up in Server Settings → Roles. |
-| Bot doesn't post in a channel | Add the bot's role to that channel with View/Send/Embed/Read History. |
+| Bot doesn't post in a channel | Add the bot's role to that channel with View/Send/Embed/Read History. The log names the guild and game, e.g. `Could not post roster check for Name (Game): 403 Forbidden (error code: 50001): Missing Access`; 50001 means the bot can't see the channel at all. |
 | Commands missing | Wait a few minutes and restart Discord. Check the log for `Synced N commands`. |
 | Commands listed twice | Restart the bot; it removes old per-server commands on start. |
 | STFC check "blocked" or "failed" | Set `BROWSERLESS_URL` (and token) in `.env`, restart. |
-| SWGOH check fails | Check `ENABLE_COMLINK=true` and the log for `Built-in Comlink is listening`. |
+| SWGOH check fails | Check `ENABLE_COMLINK=true` and the log for `Built-in Comlink is listening`. Then look for `rolebot.swgoh: Comlink answered HTTP 400`: it carries Comlink's own reason. An occasional failure is the game's servers not answering and clears on the next check. |
 | WoW: Forever "not found" for a new character | Must be level 10+ and have logged out once. Use the `--raw` test to see Blizzard's fields. |
 | No level-60 announcement | The guild needs an in-game link and a welcome channel, and the character must have been seen below 60 by an earlier scan. Check the log for `Level 60 record ... not available yet`. |
 | Level-60 deaths look too high | Battleground deaths weren't recognised: run the `--stats` test and set `DEATHS_BG_STATS`. |
@@ -491,6 +492,21 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-11-26 (game named in log lines)
+- Log lines that name a guild now include its game, the same way `/player whois` and the audit log do,
+  e.g. `Could not post roster check for The Arctic Academy (STFC): 403 Forbidden ...`. This covers the
+  daily roster check, guild change reports, level-60 scans and champion roles. Before this, guilds with the
+  same name in different games could not be told apart in the log.
+- No new commands or `.env` values. Rebuild the container to apply.
+
+### 2026-11-26 (SWGOH: retry a failed guild lookup)
+- Fix: when Comlink fails to load a SWGOH guild, the check waits 10 seconds and tries once more before
+  reporting "Comlink couldn't load that guild". A single moment where the game's servers don't answer no
+  longer skips the whole daily roster check. Applies to the daily check, `/rostercheck` and join checks.
+- The bot log now records Comlink's own error text when it refuses a lookup, as
+  `WARNING rolebot.swgoh: Comlink answered HTTP 400 to /guild: ...`.
+- No new commands or `.env` values. Rebuild the container to apply.
 
 ### 2026-11-26 (champion roles)
 - New: champion roles for the level-60 leaderboards. New admin command `/guild champions guild [death_role]

@@ -69,6 +69,7 @@ def comlink(monkeypatch):
     checkers.clear_cache()
     monkeypatch.setattr(checker, "_post", fake)
     monkeypatch.setattr(checker, "_player_ids", {})
+    monkeypatch.setattr(checker, "_retry_delay", 0)
     yield fake
     checkers.clear_cache()
 

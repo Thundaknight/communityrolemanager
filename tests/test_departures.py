@@ -409,6 +409,7 @@ def test_swgoh_guilds_report_joins_and_leaves_with_owners_by_ally_code(monkeypat
         checkers.clear_cache()
         monkeypatch.setattr(checker, "_post", post)
         monkeypatch.setattr(checker, "_player_ids", {})
+        monkeypatch.setattr(checker, "_retry_delay", 0)
         cog = RosterCheck(env.bot)
 
         # Kidori registers under a nickname, with an ally code: the ally code is what ties them to Discord.

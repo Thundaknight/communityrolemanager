@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 
 from ..champions import CHAMPIONS, sync_champions
 from ..checkers import CheckError, get_checker, get_roster, normalize_name
-from ..common import BotError, guild_autocomplete, is_admin, require_guild
+from ..common import BotError, guild_autocomplete, guild_display, is_admin, require_guild
 from ..level60 import build_announcement, deathboard_lines, entry_key, find_new_sixties, honorboard_summary, levels_of, questboard_summary
 from .player import wow_guilds_of
 from .players import RosterView
@@ -80,7 +80,7 @@ class Level60(commands.Cog):
         try:
             roster = await get_roster(checker, link, max_age=0)
         except CheckError as exc:
-            log.warning("Level 60 scan could not read the roster of %s: %s", row["name"], exc)
+            log.warning("Level 60 scan could not read the roster of %s: %s", guild_display(row), exc)
             return 0
         if not roster.complete or not roster.entries:
             return 0   # an empty answer is a bad lookup, never a reason to forget everyone's level
@@ -133,9 +133,9 @@ class Level60(commands.Cog):
     async def sync_roles(self, discord_guild, row) -> None:
         try:
             for warning in await sync_champions(self.bot, discord_guild, row):
-                log.warning("Champion roles in %s: %s", row["name"], warning)
+                log.warning("Champion roles in %s: %s", guild_display(row), warning)
         except Exception:
-            log.exception("Champion role update failed for %s", row["name"])
+            log.exception("Champion role update failed for %s", guild_display(row))
 
     async def announce(self, discord_guild, channel, row, row_id: int, rng=None) -> int:
         """Post the announcement for one recorded character. Returns 1 when it went out."""
