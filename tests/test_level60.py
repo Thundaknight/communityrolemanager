@@ -186,7 +186,7 @@ def test_announcement_layout():
     assert "🥇 Thunder: 44\n🥈 Crysania Storm: 45\n🥉 Dark: 51" in text
     assert "📜 Quests completed\n**300**" in text
     assert "*On the podium, with the leaders in sight.*" in text
-    assert embed.footer.text == "Ranked by fewest deaths before 60 · The Arctic Academy"
+    assert embed.footer.text == "Rankings are locked in at level 60 · The Arctic Academy"
     unsure = build_announcement([board_row("Solo", 9, bg_known=False)], 1, "G", _Pick(0))
     assert "(includes battleground deaths)" in embed_text(unsure)
 

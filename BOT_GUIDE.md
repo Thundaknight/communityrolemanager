@@ -508,6 +508,9 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
   `WARNING rolebot.swgoh: Comlink answered HTTP 400 to /guild: ...`.
 - No new commands or `.env` values. Rebuild the container to apply.
 
+### 2026-11-26 (announcement footer)
+- Changed: the level-60 announcement footer now reads "Rankings are locked in at level 60 · <guild>" (it said "Ranked by fewest deaths", but the post now covers deaths, quests and honorable kills). Pull and rebuild.
+
 ### 2026-11-26 (champion roles)
 - New: champion roles for the level-60 leaderboards. New admin command `/guild champions guild [death_role]
   [questing_role] [pvp_role] [clear]` sets the role for each board in one command. The top spot on the Hall of

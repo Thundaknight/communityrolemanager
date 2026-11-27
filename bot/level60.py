@@ -203,7 +203,7 @@ def build_announcement(
     if champions:
         embed.add_field(name="👑 Champion", value=champion_lines(list(champions)), inline=False)
     embed.add_field(name="​", value=f"*{flavor_line(rank, total, me['deaths'], rng)}*", inline=False)
-    embed.set_footer(text=f"Ranked by fewest deaths before 60 · {guild_name}")
+    embed.set_footer(text=f"Rankings are locked in at level 60 · {guild_name}")
     return embed
 
 
