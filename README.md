@@ -1,6 +1,6 @@
-# Arctic Academy Role Manager
+# Community Role Manager
 
-Discord bot that manages guild and alliance roles for the Arctic Academy server.
+Discord bot that manages guild and alliance roles for a Discord server.
 
 **Built so far (all six phases):** admin commands with an audit log; the full join flow; manual
 roster tools; and roster checks for Star Trek Fleet Command (stfc.pro), Star Wars: Galaxy of
