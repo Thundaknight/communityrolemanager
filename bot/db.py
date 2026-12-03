@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -247,9 +247,42 @@ ALTER TABLE guilds ADD COLUMN quest_champion_role_id INTEGER;
 ALTER TABLE guilds ADD COLUMN honor_champion_role_id INTEGER;
 """
 
+# v13: /event. An event tracks chosen statistics of one guild between /event start and /event end.
+# `status` goes created -> running -> ended; a cancelled event is deleted. Names are unique per server
+# among events that haven't ended, so /event start <name> can find them; an ended name can be reused.
+# `event_progress` holds, per character, the totals when the bot first saw it during the event (`start`)
+# and the latest totals (`latest`), both JSON {stat: value}.
+_SCHEMA_V13 = """
+CREATE TABLE events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id    INTEGER NOT NULL,
+    guild_id     INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    name         TEXT    NOT NULL,
+    stats        TEXT    NOT NULL,
+    reward       TEXT,
+    sponsor      TEXT,
+    status       TEXT    NOT NULL DEFAULT 'created',
+    link         TEXT,
+    created_by   INTEGER NOT NULL,
+    created_at   TEXT    NOT NULL,
+    started_at   TEXT,
+    ended_at     TEXT,
+    refreshed_at TEXT
+);
+CREATE UNIQUE INDEX events_open_name ON events (server_id, name COLLATE NOCASE) WHERE status != 'ended';
+CREATE TABLE event_progress (
+    event_id    INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    char_key    TEXT    NOT NULL,
+    ingame_name TEXT    NOT NULL,
+    start       TEXT    NOT NULL,
+    latest      TEXT    NOT NULL,
+    PRIMARY KEY (event_id, char_key)
+);
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
-    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12,
+    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13,
 }
 
 # Columns /guild commands are allowed to change.
@@ -520,6 +553,90 @@ class Database:
 
     async def mark_level60_announced(self, row_id: int) -> None:
         await self._run("UPDATE level60 SET announced = 1 WHERE id = ?", (row_id,))
+
+    # ---- events ---------------------------------------------------------------
+    _EVENT_SELECT = (
+        "SELECT e.*, gu.name AS guild_name, gu.welcome_channel_id, ga.name AS game_name FROM events e "
+        "JOIN guilds gu ON gu.id = e.guild_id JOIN games ga ON ga.id = gu.game_id "
+    )
+
+    async def add_event(
+        self, server_id: int, guild_id: int, name: str, stats: list[str], reward: Optional[str], created_by: int,
+        sponsor: Optional[str] = None,
+    ) -> int:
+        """`sponsor` is the sponsor's in-game name, stored as text so it is shown even if they later leave."""
+        return await self._run(
+            "INSERT INTO events (server_id, guild_id, name, stats, reward, sponsor, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (server_id, guild_id, name.strip(), json.dumps(stats), reward, sponsor, created_by, now()),
+        )
+
+    async def get_event(self, event_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one(self._EVENT_SELECT + "WHERE e.id = ?", (event_id,))
+
+    async def find_open_event(self, server_id: int, name: str) -> Optional[aiosqlite.Row]:
+        """The event with this name that hasn't ended (names are unique among those)."""
+        return await self._one(
+            self._EVENT_SELECT + "WHERE e.server_id = ? AND e.name = ? COLLATE NOCASE AND e.status != 'ended'",
+            (server_id, name.strip()),
+        )
+
+    async def list_open_events(self, server_id: int, statuses: Iterable[str] = ("created", "running")) -> list[aiosqlite.Row]:
+        wanted = tuple(statuses)
+        marks = ", ".join("?" for _ in wanted)
+        return await self._all(
+            self._EVENT_SELECT + f"WHERE e.server_id = ? AND e.status IN ({marks}) ORDER BY e.name COLLATE NOCASE",
+            (server_id, *wanted),
+        )
+
+    async def running_events(self) -> list[aiosqlite.Row]:
+        """Every running event on every server, for the refresh loop."""
+        return await self._all(self._EVENT_SELECT + "WHERE e.status = 'running' ORDER BY e.guild_id, e.id")
+
+    async def delete_event(self, event_id: int) -> int:
+        return await self._count("DELETE FROM events WHERE id = ?", (event_id,))
+
+    async def _write_progress(self, event_id: int, values: dict[str, tuple[str, dict[str, int]]]) -> None:
+        for key, (name, stats) in values.items():
+            data = json.dumps(stats)
+            await self.conn.execute(
+                "INSERT INTO event_progress (event_id, char_key, ingame_name, start, latest) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (event_id, char_key) DO UPDATE SET latest = excluded.latest, ingame_name = excluded.ingame_name",
+                (event_id, key, name, data, data),
+            )
+
+    async def start_event(self, event_id: int, link: str, values: dict[str, tuple[str, dict[str, int]]]) -> bool:
+        """Mark a created event running and store everyone's starting totals. False if it wasn't waiting to start."""
+        cur = await self.conn.execute(
+            "UPDATE events SET status = 'running', link = ?, started_at = ?, refreshed_at = ? "
+            "WHERE id = ? AND status = 'created'",
+            (link, now(), now(), event_id),
+        )
+        if cur.rowcount != 1:
+            await self.conn.commit()
+            return False
+        await self._write_progress(event_id, values)
+        await self.conn.commit()
+        return True
+
+    async def save_event_progress(self, event_id: int, values: dict[str, tuple[str, dict[str, int]]]) -> bool:
+        """Store the latest totals. A character seen for the first time gets them as its starting totals too.
+        Does nothing (False) once the event is no longer running."""
+        row = await self._one("SELECT status FROM events WHERE id = ?", (event_id,))
+        if row is None or row["status"] != "running":
+            return False
+        await self._write_progress(event_id, values)
+        await self.conn.execute("UPDATE events SET refreshed_at = ? WHERE id = ?", (now(), event_id))
+        await self.conn.commit()
+        return True
+
+    async def end_event(self, event_id: int) -> bool:
+        return await self._count(
+            "UPDATE events SET status = 'ended', ended_at = ? WHERE id = ? AND status = 'running'", (now(), event_id)
+        ) == 1
+
+    async def event_progress(self, event_id: int) -> list[aiosqlite.Row]:
+        return await self._all("SELECT * FROM event_progress WHERE event_id = ?", (event_id,))
 
     # ---- officers ---------------------------------------------------------
     async def get_officer(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:

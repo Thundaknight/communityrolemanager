@@ -43,6 +43,7 @@ update any section the change affects.**
 | **Roster checks** | Every application shows whether the character is really in the in-game guild. `/rostercheck` compares Discord roles, the bot's roster and the in-game roster on demand. |
 | **Champion roles** | The top player on each level-60 leaderboard (fewest deaths, most quests, most honorable kills) holds a role that moves automatically; `/guild champions` sets the three roles. |
 | **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
+| **Events** | Officer+ and admins run stat-tracking events for a WoW: Forever guild (`/event create`, `start`, `end`): honorable kills, quests or creatures killed gained between start and end, with an optional reward. `/event status` shows the top five while it runs; results go to the welcome channel. |
 | **Daily checks** | Once a day, posts mismatches to each guild's officer channel, and (STFC, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
@@ -198,6 +199,7 @@ Set in `.env`. Only `DISCORD_TOKEN` is required.
 | `COMLINK_URL` | empty | Use a Comlink running elsewhere instead of the built-in one. |
 | `BATTLENET_CLIENT_ID`, `BATTLENET_CLIENT_SECRET` | empty | WoW: Forever checks. Create a client at <https://develop.battle.net/access/clients>. |
 | `DEATHS_STAT`, `DEATHS_BG_STATS`, `QUESTS_STAT`, `HONORABLE_KILLS_STAT` | `Total deaths`, empty (detect), `Quests completed`, `Total Honorable Kills` | Names of the Battle.net statistics the level-60 announcement reads. Only change them if the `--stats` test below shows Blizzard calls them something else. `DEATHS_BG_STATS` is a comma-separated list of battleground death statistics to subtract; empty means detect them. |
+| `CREATURE_KILLS_STAT` | `Creatures killed` | Name of the Battle.net statistic `/event` reads for creatures killed. `/event` also reads `QUESTS_STAT` and `HONORABLE_KILLS_STAT`. Only change it if Blizzard calls it something else. |
 | `EVE_CONTACT` | empty | Email or Discord name CCP asks apps to send. Optional. |
 
 ---
@@ -338,6 +340,42 @@ character's level.
 
 ---
 
+### Events (WoW: Forever)
+
+Officer+ of a guild and admins can run events that rank who gains the most of a statistic over a
+period they control. Commands: see [`COMMANDS.md`](COMMANDS.md#events-event-wow-forever).
+
+- **Lifecycle:** `/event create` (name, what to track, optional reward and sponsor) → `/event start` → `/event end`.
+  `/event cancel` drops an event that hasn't ended. Several events can run at once, for the same guild
+  or different ones. The guild needs an in-game link (`/guild link`) and a welcome channel.
+- **Tracked statistics:** honorable kills, quests completed and creatures killed (one, or all three).
+- **Sponsor:** optional in-game name, typed as text. Posts show "Sponsored by <name>"; it is never a
+  Discord mention, so nobody is tagged.
+- **Rules:** the start announcement and `/event status` end with a 📋 Rules section: only level 10+
+  characters count, numbers update when you log out (relog to be counted), and you must be in the
+  guild in game. The final results leave it out.
+- **Who counts:** every character on the in-game roster, registered or not; alts are ranked as their
+  own characters and shown as "alt of @owner". Characters below level 10 aren't visible to Battle.net.
+- **How gains are counted:** `/event start` records each character's totals; the bot refreshes every
+  running event every 15 minutes, and `/event end` takes a final reading. A character's gain is its
+  latest total minus its total when the bot first saw it during the event, so someone who joins the
+  guild (or couldn't be read at the start) counts from the first refresh that sees them. Characters
+  who leave the guild keep their last numbers. Only characters that gained something are ranked;
+  equal gains share a rank.
+- **Posts:** the start announcement and the final results go to the guild's welcome channel. The
+  start announcement tags the guild's member role (only pinged if the role is mentionable or the bot
+  has the **Mention @everyone, @here and All Roles** permission). The results show the top five per
+  statistic, and the message names the winner of each statistic (everyone tied for first), tagging
+  them if registered and still in the server (an alt's win tags its owner). `/event status` shows the
+  top five plus the caller's own characters further down, posted publicly.
+- **Battle.net delay:** a character's statistics only update when they log out, so someone online at
+  `/event start` has a starting total from their last logout, and activity after their last logout
+  before `/event end` isn't counted. Ask players to log out shortly before the start and the end.
+- **Relinking:** if `/guild link` changes the guild's link during an event, refreshes stop for that
+  event and `/event end` uses the numbers from before.
+
+---
+
 ## Welcome message placeholders
 
 | Placeholder | Becomes |
@@ -406,6 +444,21 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-03 (events)
+- New `/event` commands for WoW: Forever guilds: `/event create name track [reward] [guild] [sponsor]`,
+  `/event start name`, `/event end name`, `/event status name`, `/event cancel name`. Officer+ and
+  admins run them; anyone can use `/event status`. See [Events](#events-wow-forever).
+- Tracks honorable kills, quests completed and creatures killed gained between start and end. Every
+  running event is refreshed every 15 minutes; the results (top five per statistic, reward) are posted
+  in the guild's welcome channel.
+- Optional event sponsor (an in-game name typed as text, never a tag); the start post and `/event status` end
+  with a 📋 Rules section (level 10+, relog to update, must be in the guild in game).
+- `/event start` tags the guild's member role; `/event end` tags each statistic's winner. For the role
+  ping, make the member role mentionable or give the bot **Mention @everyone, @here and All Roles**.
+- `/config statschannel` now also limits `/event status`.
+- New optional `.env` value `CREATURE_KILLS_STAT` (default `Creatures killed`).
+- Database upgrade to version 13 (runs automatically). Rebuild the container to get the new commands.
 
 ### 2026-11-28 (command reference moved to `COMMANDS.md`)
 - The command reference now lives in its own file, [`COMMANDS.md`](COMMANDS.md). No code changes.

@@ -135,6 +135,20 @@ def _quantity(stat: dict) -> Optional[int]:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+# Statistics /event can track: key -> (environment override, default name). Honorable kills and quests
+# share their override with the level-60 boards, so one correction fixes both.
+EVENT_STAT_NAMES = {
+    "honorable_kills": ("HONORABLE_KILLS_STAT", "Total Honorable Kills"),
+    "quests": ("QUESTS_STAT", "Quests completed"),
+    "creature_kills": ("CREATURE_KILLS_STAT", "Creatures killed"),
+}
+
+
+def stat_name(key: str) -> str:
+    env, default = EVENT_STAT_NAMES[key]
+    return os.environ.get(env) or default
+
+
 # Names of the statistics the level-60 announcement reads. Blizzard has not documented Forever's
 # statistics, so these follow retail's names; run `python -m bot.checkers.wowforever ... --stats`
 # to see what the API really calls them, and override with these env values if they differ.
@@ -494,6 +508,25 @@ class WowForeverChecker(Checker):
             quests=find_statistic(stats, os.environ.get("QUESTS_STAT") or "Quests completed"),
             honorable_kills=find_statistic(stats, os.environ.get("HONORABLE_KILLS_STAT") or "Total Honorable Kills"),
         )
+
+
+    async def event_stats(self, link: str, entry: RosterEntry) -> dict[str, int]:
+        """Current totals of the statistics /event can track, for one roster member.
+
+        Battle.net only lists a statistic once the character has earned it, so a missing one is 0.
+        Raises CharacterUnavailable (404) or CheckError, so the caller can keep the last values."""
+        match = _LINK.match(link or "")
+        if not match:
+            raise CheckError("this guild's link is not in the form region:guild-name. Run /guild link again.")
+        slug = entry.key or re.sub(r"\s+", "-", normalize_name(entry.name))
+        status, stats = await self._client.get(match[1], f"/profile/wow/character/{slug}/achievements/statistics")
+        if status == 404:
+            raise CharacterUnavailable("Battle.net has no profile for that character yet")
+        if status == 429:
+            raise CheckError("Battle.net says too many requests were made; try again in a minute")
+        if status != 200 or not isinstance(stats, dict) or not isinstance(stats.get("categories"), list):
+            raise CheckError(f"Battle.net answered HTTP {status} for the character statistics")
+        return {key: find_statistic(stats, stat_name(key)) or 0 for key in EVENT_STAT_NAMES}
 
 register(WowForeverChecker())
 

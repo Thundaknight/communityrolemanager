@@ -3,7 +3,7 @@
 Every slash command and button the bot has. This file is the single command reference: update it
 whenever a command is added, removed, renamed, or its options, permissions or behaviour change.
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-03_
 
 **Who** column: see [Permissions](BOT_GUIDE.md#permissions) in the bot guide for what Admin,
 Officer and Officer+ mean.
@@ -21,7 +21,7 @@ Leave it empty for STFC and EVE.
 | --- | --- |
 | `/config auditlog channel` | Channel where every bot action is logged. |
 | `/config adminrole [role]` | Extra role that counts as bot admin; empty clears it. Only Manage Server holders can change it. |
-| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard`, `/questboard` and `/honorboard` to one channel; empty allows any channel. |
+| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard`, `/questboard`, `/honorboard` and `/event status` to one channel; empty allows any channel. |
 | `/config show` | Show the current settings. |
 
 ### Games: `/game` (Admin)
@@ -88,6 +88,19 @@ Leave it empty for STFC and EVE.
 | `/deathboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | The Hall of Fewest Deaths: everyone who reached level 60 while the bot was watching, fewest deaths first (deaths outside battlegrounds, frozen at level 60; equal deaths: whoever got there first ranks higher). 20 per page with Previous/Next. Posted publicly. `guild` only needed if you are in more than one WoW: Forever guild. Limited to the same channel as `/player stats` if `/config statschannel` is set |
 | `/questboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | Who completed the most quests by level 60, most first (quest count frozen at level 60; equal counts: whoever got there first ranks higher). Shows only the top three, plus your own character(s) if you are further down (no paging). Posted publicly, same channel limit as `/deathboard` |
 | `/honorboard [guild]` | Anyone registered in a WoW: Forever guild (admins can name any guild) | Who had the most honorable kills when they reached level 60 (count frozen at level 60; equal counts: first to 60 ranks higher). Top three plus your own character(s) if lower down, like `/questboard`. Characters announced before this existed have no count and are left off |
+
+### Events: `/event` (WoW: Forever)
+
+Track a guild's statistics between a start and an end, and rank who gained the most. `name` options
+autocomplete with the events that command can act on. See [Events](BOT_GUIDE.md#events-wow-forever) in the guide.
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/event create name track [reward] [guild] [sponsor]` | Admin, Officer+ of that guild | Sets up an event; nothing is tracked until it starts. `track` is a dropdown: Honorable kills, Quests completed, Creatures killed or All three. `reward` is free text (up to 200 characters) shown on every event post. `sponsor` is the sponsoring player's in-game name, typed as text (up to 50 characters); the posts show "Sponsored by <name>" and nobody is tagged. `guild` only needed if you can run events for more than one WoW: Forever guild; the guild needs an in-game link and a welcome channel. Names (up to 50 characters) are unique per server among events that haven't ended. Private reply. |
+| `/event start name` | Admin, Officer+ of that guild | Reads every in-game character's current totals from Battle.net and posts a "has started" announcement (with the sponsor, reward and a 📋 Rules section) in the guild's welcome channel, tagging the guild's member role. The role is only pinged if it is mentionable or the bot has the **Mention @everyone, @here and All Roles** permission. If the guild roster can't be read, the event does not start. |
+| `/event status name` | Anyone | Current standings of a running event: top five per tracked statistic, plus your own characters below that with their rank. Numbers come from the 15-minute refresh ("as of" time shown). Ends with the 📋 Rules section. Posted publicly; limited to the stats channel if `/config statschannel` is set. |
+| `/event end name` | Admin, Officer+ of that guild | Takes a final reading and posts the results (top five per statistic, reward) in the guild's welcome channel. The message names the winner of each statistic (everyone tied for first) and tags them if registered and still in the server; an alt's win tags its owner, and an unregistered winner is named in bold. If Battle.net can't be read, the last refresh is used. The name can then be reused. |
+| `/event cancel name` | Admin, Officer+ of that guild | Deletes an event that hasn't ended, without posting anything. |
 
 ### Buttons (not slash commands)
 
