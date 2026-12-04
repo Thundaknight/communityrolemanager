@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -280,9 +280,13 @@ CREATE TABLE event_progress (
 );
 """
 
+# v14: an event's end time (UTC, ISO), set by /event create and /event edit. The bot ends a running event
+# automatically once it passes. Events created before this have NULL and only end with /event end.
+_SCHEMA_V14 = "ALTER TABLE events ADD COLUMN ends_at TEXT;"
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
-    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13,
+    5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
 }
 
 # Columns /guild commands are allowed to change.
@@ -562,13 +566,14 @@ class Database:
 
     async def add_event(
         self, server_id: int, guild_id: int, name: str, stats: list[str], reward: Optional[str], created_by: int,
-        sponsor: Optional[str] = None,
+        sponsor: Optional[str] = None, ends_at: Optional[str] = None,
     ) -> int:
-        """`sponsor` is the sponsor's in-game name, stored as text so it is shown even if they later leave."""
+        """`sponsor` is the sponsor's in-game name, stored as text so it is shown even if they later leave.
+        `ends_at` is a UTC ISO time in the same format as now(), so it compares as text."""
         return await self._run(
-            "INSERT INTO events (server_id, guild_id, name, stats, reward, sponsor, created_by, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (server_id, guild_id, name.strip(), json.dumps(stats), reward, sponsor, created_by, now()),
+            "INSERT INTO events (server_id, guild_id, name, stats, reward, sponsor, ends_at, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (server_id, guild_id, name.strip(), json.dumps(stats), reward, sponsor, ends_at, created_by, now()),
         )
 
     async def get_event(self, event_id: int) -> Optional[aiosqlite.Row]:
@@ -592,6 +597,18 @@ class Database:
     async def running_events(self) -> list[aiosqlite.Row]:
         """Every running event on every server, for the refresh loop."""
         return await self._all(self._EVENT_SELECT + "WHERE e.status = 'running' ORDER BY e.guild_id, e.id")
+
+    async def due_events(self, at: Optional[str] = None) -> list[aiosqlite.Row]:
+        """Running events whose end time has passed."""
+        return await self._all(
+            self._EVENT_SELECT + "WHERE e.status = 'running' AND e.ends_at IS NOT NULL AND e.ends_at <= ? ORDER BY e.ends_at",
+            (at or now(),),
+        )
+
+    async def set_event_end(self, event_id: int, ends_at: str) -> int:
+        return await self._count(
+            "UPDATE events SET ends_at = ? WHERE id = ? AND status != 'ended'", (ends_at, event_id)
+        )
 
     async def delete_event(self, event_id: int) -> int:
         return await self._count("DELETE FROM events WHERE id = ?", (event_id,))

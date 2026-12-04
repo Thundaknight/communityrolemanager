@@ -78,8 +78,14 @@ def posts(env):
     return env.guild.channel(WELCOME).sent
 
 
-async def create(cog, env, user, name="Honor Week", track="honorable_kills", reward="500 gold", guild=None, sponsor=None):
-    await cog.create.callback(cog, env.interaction(user), name, track, reward, guild, sponsor)
+FUTURE = "2099-01-01 12:00"
+
+
+async def create(cog, env, user, name="Honor Week", track="honorable_kills", reward="500 gold", guild=None, sponsor=None,
+                 ends=FUTURE, start_now=False):
+    i = env.interaction(user)
+    await cog.create.callback(cog, i, name, track, ends, start_now, reward, guild, sponsor)
+    return i
 
 
 def field(embed, start):
@@ -332,3 +338,124 @@ def test_results_tag_each_winner_and_name_unregistered_or_absent_ones():
         "📜 Most Quests Completed: <@300> (Ann Alt), **Cat C** with +4 quests",
     ]   # nobody killed creatures: no line
     assert ids == [300]
+
+
+# ---- end times ------------------------------------------------------------------------------
+from datetime import datetime, timezone
+
+from bot.events import parse_end
+
+
+def utc_of(local):
+    """What a Pacific wall-clock time is in UTC, by the bot's own time zone data (BC's rules can change)."""
+    from bot.events import event_zone
+    return datetime.fromisoformat(local).replace(tzinfo=event_zone()).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def test_parse_end_reads_pacific_time_and_refuses_the_past(monkeypatch):
+    monkeypatch.delenv("EVENT_TIMEZONE", raising=False)
+    now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    assert parse_end("2025-12-10 20:00", datetime(2025, 1, 1, tzinfo=timezone.utc)) == "2025-12-11T04:00:00+00:00"   # PST then
+    assert parse_end("2026-12-10 20:00", now) == utc_of("2026-12-10 20:00")
+    assert parse_end("2026-12-10 8:00 pm", now) == utc_of("2026-12-10 20:00")
+    assert parse_end(" 2026-12-10   8pm ", now) == utc_of("2026-12-10 20:00")
+    assert parse_end("2027-07-01 20:00", now) == "2027-07-02T03:00:00+00:00"        # UTC-7 in summer either way
+    with pytest.raises(ValueError, match="couldn't read"):
+        parse_end("next friday", now)
+    with pytest.raises(ValueError, match="in the future"):
+        parse_end("2026-12-03 03:00", now)
+    monkeypatch.setenv("EVENT_TIMEZONE", "UTC")
+    assert parse_end("2026-12-10 20:00", now) == "2026-12-10T20:00:00+00:00"
+
+
+def test_create_needs_a_future_end_and_can_start_now(bnet):
+    async def go():
+        bnet.add("Ann", "Climber", hk=1)
+        env, row, cog, plus = await world()
+        with pytest.raises(BotError, match="in the future"):
+            await create(cog, env, plus, ends="2020-01-01 10:00")
+        assert await env.db.find_open_event(SERVER, "Honor Week") is None
+        i = await create(cog, env, plus, start_now=True)
+        assert i.response.defer.called
+        text = i.followup.send.call_args.args[0]
+        ends = int(datetime.fromisoformat(utc_of("2099-01-01 12:00")).timestamp())
+        assert f"Ends <t:{ends}:f>" in text and "has started, tracking 1 character(s)" in text
+        ev = await env.db.find_open_event(SERVER, "Honor Week")
+        assert ev["status"] == "running" and ev["ends_at"] == utc_of("2099-01-01 12:00")
+        (content, kw), = posts(env)
+        assert f"⏰ Ends <t:{ends}:f>" in kw["embed"].description
+        # Battle.net down: still created, told to start it later.
+        bnet.roster_status = 503
+        i = await create(cog, env, plus, name="Later", start_now=True)
+        assert "created but not started" in i.followup.send.call_args.args[0]
+        assert (await env.db.find_open_event(SERVER, "Later"))["status"] == "created"
+    run(go())
+
+
+def test_events_end_automatically_at_their_end_time(bnet):
+    async def go():
+        bnet.add("Ann", "Climber", hk=1)
+        env, row, cog, plus = await world()
+        env.bot.get_guild = lambda gid: env.guild if gid == SERVER else None
+        await create(cog, env, plus, start_now=True)
+        await create(cog, env, plus, name="Other", start_now=True)
+        assert await cog.end_due() == 0
+        bnet.bump("ann-climber", hk=5)
+        ev = await env.db.find_open_event(SERVER, "Honor Week")
+        await env.db.set_event_end(ev["id"], "2020-01-01T00:00:00+00:00")
+        assert await cog.end_due() == 1
+        content, kw = posts(env)[-1]
+        assert content.startswith("🏁 **Honor Week** is over!") and "Final Results" in kw["embed"].title
+        assert "+5 honorable kills" in content
+        assert (await env.db.get_event(ev["id"]))["status"] == "ended"
+        assert await cog.end_due() == 0                       # not ended twice
+        assert (await env.db.find_open_event(SERVER, "Other"))["status"] == "running"
+    run(go())
+
+
+def test_edit_changes_the_end_time_and_start_refuses_a_passed_end(bnet):
+    async def go():
+        bnet.add("Ann", "Climber", hk=1)
+        env, row, cog, plus = await world()
+        await create(cog, env, plus)
+        ev = await env.db.find_open_event(SERVER, "Honor Week")
+        await env.db.set_event_end(ev["id"], "2020-01-01T00:00:00+00:00")
+        with pytest.raises(BotError, match="end time has passed"):
+            await cog.start.callback(cog, env.interaction(plus), "Honor Week")
+        member = FakeMember(env.guild, 77)
+        with pytest.raises(BotError, match="Only admins and Officer\\+"):
+            await cog.edit.callback(cog, env.interaction(member), "Honor Week", "2099-02-01 09:00")
+        with pytest.raises(BotError, match="in the future"):
+            await cog.edit.callback(cog, env.interaction(plus), "Honor Week", "2020-02-01 09:00")
+        i = env.interaction(plus)
+        await cog.edit.callback(cog, i, "Honor Week", "2099-02-01 9:00 AM")
+        assert "now ends" in i.response.send_message.call_args.args[0]
+        assert (await env.db.get_event(ev["id"]))["ends_at"] == utc_of("2099-02-01 09:00")
+        await cog.start.callback(cog, env.interaction(plus), "Honor Week")
+        assert (await env.db.get_event(ev["id"]))["status"] == "running"
+        await cog.edit.callback(cog, env.interaction(env.admin), "Honor Week", "2099-03-01 09:00")   # running: still editable
+    run(go())
+
+
+def test_schema_v14_adds_the_end_time_to_existing_events(tmp_path):
+    import sqlite3
+
+    from bot.db import MIGRATIONS, Database
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    for v in range(1, 14):
+        conn.executescript(MIGRATIONS[v])
+    conn.execute("PRAGMA user_version = 13")
+    conn.execute("INSERT INTO games (server_id, name, checker, join_fields, created_at) VALUES (1, 'W', 'wowforever', '[]', 'x')")
+    conn.execute("INSERT INTO guilds (server_id, game_id, name, member_role_id, officer_role_id, created_at) VALUES (1, 1, 'G', 2, 3, 'x')")
+    conn.execute("INSERT INTO events (server_id, guild_id, name, stats, status, created_by, created_at) VALUES (1, 1, 'Old', '[]', 'running', 5, 'x')")
+    conn.commit()
+    conn.close()
+
+    async def go():
+        db = await Database.open(str(path))
+        ev = await db.find_open_event(1, "Old")
+        assert ev["ends_at"] is None                         # old events only end by hand
+        assert await db.due_events() == []
+        await db.close()
+    run(go())

@@ -11,10 +11,14 @@ Rules:
 """
 from __future__ import annotations
 
+import functools
 import json
+import os
+from importlib import resources
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Sequence
+from zoneinfo import ZoneInfo
 
 import discord
 
@@ -44,6 +48,54 @@ TRACK_LABELS = {
     "creature_kills": "Creatures killed",
     "all": "All three",
 }
+
+
+# How /event create and /event edit read `ends`. Typed times are in EVENT_TIMEZONE (default Pacific time,
+# daylight saving included); posts show them as Discord timestamps, in each reader's own time zone.
+END_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%d %I:%M %p", "%Y-%m-%d %I:%M%p", "%Y-%m-%d %I %p", "%Y-%m-%d %I%p")
+END_EXAMPLE = "2026-12-10 20:00"
+
+
+def event_zone() -> ZoneInfo:
+    return _zone(os.environ.get("EVENT_TIMEZONE") or "America/Vancouver")
+
+
+@functools.lru_cache(maxsize=None)
+def _zone(key: str) -> ZoneInfo:
+    """Time zone rules from the `tzdata` package when it has them. Python otherwise reads the system's files
+    first, and an older Docker image can have outdated rules (British Columbia's move to year-round UTC-7 in
+    November 2026, for example). `tzdata` is reinstalled at its latest version on every rebuild."""
+    try:
+        with resources.files("tzdata.zoneinfo").joinpath(*key.split("/")).open("rb") as fh:
+            return ZoneInfo.from_file(fh, key=key)
+    except (ModuleNotFoundError, FileNotFoundError, IsADirectoryError, ValueError):
+        return ZoneInfo(key)
+
+
+def parse_end(text: str, now: Optional[datetime] = None) -> str:
+    """Read a typed end time and return it as a UTC ISO time (the database's format).
+    Raises ValueError with a message for the user if it can't be read or isn't in the future."""
+    cleaned = " ".join((text or "").replace("T", " ").split()).upper()
+    for fmt in END_FORMATS:
+        try:
+            local = datetime.strptime(cleaned, fmt)
+            break
+        except ValueError:
+            continue
+    else:
+        raise ValueError(f"I couldn't read `{text}` as a date and time. Use the form `{END_EXAMPLE}` (24-hour) or `2026-12-10 8:00 PM`.")
+    zone = event_zone()
+    end = local.replace(tzinfo=zone).astimezone(timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    if end <= current:
+        raise ValueError(f"The end time has to be in the future; `{text}` ({zone.key} time) has already passed.")
+    return end.isoformat(timespec="seconds")
+
+
+def is_past(iso: Optional[str], now: Optional[datetime] = None) -> bool:
+    if not iso:
+        return False
+    return datetime.fromisoformat(iso) <= (now or datetime.now(timezone.utc))
 
 
 @dataclass
@@ -148,6 +200,12 @@ RULES = (
 )
 
 
+def ends_line(event) -> Optional[str]:
+    if not event["ends_at"]:
+        return None
+    return f"⏰ Ends {timestamp(event['ends_at'])} ({timestamp(event['ends_at'], 'R')})"
+
+
 def _header(event) -> list[str]:
     lines = [f"Guild: **{discord.utils.escape_markdown(event['guild_name'])}**"]
     if event["sponsor"]:
@@ -162,6 +220,7 @@ def start_embed(event, tracked: int) -> discord.Embed:
     lines = _header(event) + [
         f"📈 **Tracking:** {tracked_text(stats_of(event))}",
         f"⏱️ Started {timestamp(event['started_at'])}",
+        *([ends_line(event)] if event["ends_at"] else []),
         "",
         "Every character in the guild counts, alts included. Use `/event status` to see the standings.",
     ]
@@ -177,6 +236,8 @@ def standings_embed(event, progress: Sequence, owners: dict, user_id: Optional[i
     if final:
         lines.append(f"🏁 Ended {timestamp(event['ended_at'])}")
     else:
+        if event["ends_at"]:
+            lines.append(ends_line(event))
         lines.append(f"🔄 Numbers as of {timestamp(event['refreshed_at'], 'R')} (refreshed every 15 minutes)")
     embed = discord.Embed(
         title=f"🏆 {event['name']} · Final Results" if final else f"📊 {event['name']} · Current Standings",

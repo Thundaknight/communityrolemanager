@@ -199,6 +199,7 @@ Set in `.env`. Only `DISCORD_TOKEN` is required.
 | `COMLINK_URL` | empty | Use a Comlink running elsewhere instead of the built-in one. |
 | `BATTLENET_CLIENT_ID`, `BATTLENET_CLIENT_SECRET` | empty | WoW: Forever checks. Create a client at <https://develop.battle.net/access/clients>. |
 | `DEATHS_STAT`, `DEATHS_BG_STATS`, `QUESTS_STAT`, `HONORABLE_KILLS_STAT` | `Total deaths`, empty (detect), `Quests completed`, `Total Honorable Kills` | Names of the Battle.net statistics the level-60 announcement reads. Only change them if the `--stats` test below shows Blizzard calls them something else. `DEATHS_BG_STATS` is a comma-separated list of battleground death statistics to subtract; empty means detect them. |
+| `EVENT_TIMEZONE` | `America/Vancouver` | Time zone for the end times typed into `/event create` and `/event edit` (any IANA name, e.g. `America/Toronto`). The rules come from the `tzdata` package, updated on every rebuild. |
 | `CREATURE_KILLS_STAT` | `Creatures killed` | Name of the Battle.net statistic `/event` reads for creatures killed. `/event` also reads `QUESTS_STAT` and `HONORABLE_KILLS_STAT`. Only change it if Blizzard calls it something else. |
 | `EVE_CONTACT` | empty | Email or Discord name CCP asks apps to send. Optional. |
 
@@ -345,7 +346,14 @@ character's level.
 Officer+ of a guild and admins can run events that rank who gains the most of a statistic over a
 period they control. Commands: see [`COMMANDS.md`](COMMANDS.md#events-event-wow-forever).
 
-- **Lifecycle:** `/event create` (name, what to track, optional reward and sponsor) → `/event start` → `/event end`.
+- **Lifecycle:** `/event create` (name, what to track, end time, optional reward and sponsor; `start_now` starts it
+  at once) → `/event start` → the bot ends it at the end time (checked every minute) and posts the results.
+  `/event end` ends it early; `/event edit` changes the end time. An event whose end time passes before it
+  was started can't be started until the end time is changed.
+- **End times** are typed in Pacific time (`2026-12-10 20:00` or `2026-12-10 8:00 PM`; set `EVENT_TIMEZONE`
+  to use another zone) and shown in posts as Discord timestamps, so each player sees their own local time.
+  If the bot is offline at the end time, it ends the event as soon as it is back, counting up to then.
+  Events created before end times existed have none and only end with `/event end`.
   `/event cancel` drops an event that hasn't ended. Several events can run at once, for the same guild
   or different ones. The guild needs an in-game link (`/guild link`) and a welcome channel.
 - **Tracked statistics:** honorable kills, quests completed and creatures killed (one, or all three).
@@ -444,6 +452,18 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-03 (event end times)
+- `/event create` now requires `ends`, the end date and time in Pacific time (e.g. `2026-12-10 20:00`),
+  which must be in the future. The bot ends the event automatically at that time (checked every minute)
+  and posts the results; `/event end` still ends one early.
+- `/event create` has a `start_now` option to start the event straight away.
+- New `/event edit name ends` changes an event's end time. `/event start` refuses an event whose end
+  time has passed.
+- Posts and `/event status` show the end time with a countdown.
+- New optional `.env` value `EVENT_TIMEZONE` (default `America/Vancouver`). New Python dependency
+  `tzdata` (in `requirements.txt`). Database upgrade to version 14 (runs automatically). Rebuild the
+  container.
 
 ### 2026-12-03 (events)
 - New `/event` commands for WoW: Forever guilds: `/event create name track [reward] [guild] [sponsor]`,

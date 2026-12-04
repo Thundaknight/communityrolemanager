@@ -19,13 +19,17 @@ from discord.ext import commands, tasks
 from ..checkers import CheckError, get_checker, get_roster
 from ..common import BotError, audit, guild_autocomplete, guild_display, is_admin, officer_level, require_guild, require_officer_plus
 from ..db import OFFICER_PLUS
-from ..events import TRACK_CHOICES, TRACK_LABELS, start_embed, standings_embed, tracked_text, winners
+from ..events import (
+    END_EXAMPLE, TRACK_CHOICES, TRACK_LABELS, is_past, parse_end, start_embed, standings_embed, timestamp,
+    tracked_text, winners,
+)
 from ..level60 import entry_key
 from .rostercheck import registered_owners
 
 log = logging.getLogger("rolebot")
 
 REFRESH_MINUTES = 15
+AUTO_END_MINUTES = 1     # how often the bot looks for events whose end time has passed
 FETCH_CONCURRENCY = 5      # Battle.net requests in flight at once
 MAX_NAME = 50
 MAX_REWARD = 200
@@ -62,9 +66,11 @@ class Events(commands.GroupCog, group_name="event", group_description="Run stat-
 
     async def cog_load(self) -> None:
         self.refresh.start()
+        self.auto_end.start()
 
     async def cog_unload(self) -> None:
         self.refresh.cancel()
+        self.auto_end.cancel()
 
     # ---- Battle.net ---------------------------------------------------------------
     async def fetch_values(self, link: str) -> tuple[dict[str, tuple[str, dict[str, int]]], int]:
@@ -182,70 +188,31 @@ class Events(commands.GroupCog, group_name="event", group_description="Run stat-
         return True
 
     # ---- commands ---------------------------------------------------------------------
-    @app_commands.command(name="create", description="Set up an event that tracks a WoW: Forever guild's statistics")
-    @app_commands.describe(
-        name="The event's name, used by /event start, end and status",
-        track="Which statistic to rank players by",
-        reward="What the winners get (optional)",
-        sponsor="In-game name of the player sponsoring the event (optional); shown as text, nobody is tagged",
-        guild="Only needed if you can run events for more than one WoW: Forever guild",
-    )
-    @app_commands.choices(track=[app_commands.Choice(name=label, value=key) for key, label in TRACK_LABELS.items()])
-    @app_commands.autocomplete(guild=guild_autocomplete)
-    async def create(
-        self, interaction: discord.Interaction, name: app_commands.Range[str, 1, MAX_NAME], track: str,
-        reward: Optional[app_commands.Range[str, 1, MAX_REWARD]] = None, guild: Optional[str] = None,
-        sponsor: Optional[app_commands.Range[str, 1, MAX_SPONSOR]] = None,
-    ):
-        name = " ".join(name.split())
-        if not name:
-            raise BotError("Give the event a name.")
-        if track not in TRACK_CHOICES:
-            raise BotError("Pick what to track from the list.")
-        row = await self.pick_guild(interaction, guild)
-        if await self.bot.db.find_open_event(interaction.guild_id, name) is not None:
-            raise BotError(f"There is already an event called **{discord.utils.escape_markdown(name)}**. Pick another name.")
-        reward = reward.strip() if reward and reward.strip() else None
-        sponsor_name = (" ".join(sponsor.split()) or None) if sponsor else None
-        stats = TRACK_CHOICES[track]
-        await self.bot.db.add_event(interaction.guild_id, row["id"], name, stats, reward, interaction.user.id, sponsor_name)
-        await audit(self.bot, interaction.guild, interaction.user, "Event created", name,
-                    f"{guild_display(row)} · tracking {tracked_text(stats)}" + (f" · reward: {reward}" if reward else "")
-                    + (f" · sponsor: {sponsor_name}" if sponsor_name else ""))
-        await interaction.response.send_message(
-            f"Created **{discord.utils.escape_markdown(name)}** for **{row['name']}**, tracking {tracked_text(stats)}."
-            + (f"\n🤝 Sponsored by {discord.utils.escape_markdown(sponsor_name)}" if sponsor_name else "")
-            + (f"\n🎁 Reward: {reward}" if reward else "")
-            + f"\nStart it with `/event start name:{name}`.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
-        )
-
-    @app_commands.command(name="start", description="Start an event: record everyone's current totals")
-    @app_commands.describe(name="The event to start")
-    @app_commands.autocomplete(name=created_autocomplete)
-    async def start(self, interaction: discord.Interaction, name: str):
-        ev = await self.require_event(interaction, name)
-        guild_row = await self.require_runner(interaction, ev)
+    # ---- starting and ending (shared by commands and the automatic end) -------------------
+    async def begin(self, guild: discord.Guild, ev, guild_row, actor) -> str:
+        """Record everyone's starting totals and announce the event. Returns the text for the person who
+        started it; raises BotError if it can't start."""
         if ev["status"] != "created":
             raise BotError(f"**{ev['name']}** is already running.")
+        if is_past(ev["ends_at"]):
+            raise BotError(f"**{ev['name']}**'s end time has passed. Set a new one with `/event edit`, or `/event cancel` it.")
         link = guild_row["ingame_link"]
         if not link:
             raise BotError(f"**{guild_row['name']}** isn't linked to its in-game guild. Use `/guild link` first.")
-        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             values, failed = await self.fetch_values(link)
         except CheckError as exc:
-            raise BotError(f"Couldn't read the guild from Battle.net ({exc}). The event has not started; try again shortly.")
+            raise BotError(f"Couldn't read the guild from Battle.net ({exc}). The event has not started; try `/event start` shortly.")
         async with self.lock:
             if not await self.bot.db.start_event(ev["id"], link, values):
                 raise BotError(f"**{ev['name']}** was already started.")
         ev = await self.bot.db.get_event(ev["id"])
         # Tag the guild's member role so everyone in it hears about the event.
-        role = interaction.guild.get_role(guild_row["member_role_id"]) if guild_row["member_role_id"] else None
+        role = guild.get_role(guild_row["member_role_id"]) if guild_row["member_role_id"] else None
         content = f"{role.mention} 📣 **{discord.utils.escape_markdown(ev['name'])}** has started!" if role else None
         mentions = discord.AllowedMentions(everyone=False, users=False, roles=[role], replied_user=False) if role else None
-        posted = await self.post(interaction.guild, ev, content, start_embed(ev, len(values)), mentions)
-        await audit(self.bot, interaction.guild, interaction.user, "Event started", ev["name"],
+        posted = await self.post(guild, ev, content, start_embed(ev, len(values)), mentions)
+        await audit(self.bot, guild, actor, "Event started", ev["name"],
                     f"{guild_display(guild_row)} · {len(values)} character(s) tracked")
         text = f"**{discord.utils.escape_markdown(ev['name'])}** has started, tracking {len(values)} character(s)."
         if failed:
@@ -253,17 +220,10 @@ class Events(commands.GroupCog, group_name="event", group_description="Run stat-
                      "Battle.net didn't answer). They are added at a later refresh, counting from then.")
         if not posted:
             text += "\n⚠️ I couldn't post the announcement in the guild's welcome channel."
-        await interaction.followup.send(text, ephemeral=True)
+        return text
 
-    @app_commands.command(name="end", description="End an event and post the results")
-    @app_commands.describe(name="The event to end")
-    @app_commands.autocomplete(name=running_autocomplete)
-    async def end(self, interaction: discord.Interaction, name: str):
-        ev = await self.require_event(interaction, name)
-        guild_row = await self.require_runner(interaction, ev)
-        if ev["status"] != "running":
-            raise BotError(f"**{ev['name']}** hasn't started. Use `/event start` first, or `/event cancel` to drop it.")
-        await interaction.response.defer(ephemeral=True, thinking=True)
+    async def finish(self, guild: discord.Guild, ev, guild_row, actor) -> tuple[bool, discord.Embed, str]:
+        """Final reading, results post. Returns (posted, results embed, note). Raises BotError if it already ended."""
         values, note = None, ""
         if guild_row["ingame_link"] == ev["link"]:
             try:
@@ -281,7 +241,7 @@ class Events(commands.GroupCog, group_name="event", group_description="Run stat-
         progress = await self.bot.db.event_progress(ev["id"])
         owners = await registered_owners(self.bot, guild_row)
         embed = standings_embed(ev, progress, owners, final=True)
-        lines, ids = winners(ev, progress, owners, lambda i: interaction.guild.get_member(i) is not None)
+        lines, ids = winners(ev, progress, owners, lambda i: guild.get_member(i) is not None)
         content = f"🏁 **{discord.utils.escape_markdown(ev['name'])}** is over!"
         if lines:
             content += " Congratulations to the winners!\n" + "\n".join(f"🏆 {line}" for line in lines)
@@ -290,8 +250,125 @@ class Events(commands.GroupCog, group_name="event", group_description="Run stat-
         mentions = discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(id=i) for i in ids], replied_user=False,
         ) if ids else None
-        posted = await self.post(interaction.guild, ev, content, embed, mentions)
-        await audit(self.bot, interaction.guild, interaction.user, "Event ended", ev["name"], guild_display(guild_row))
+        posted = await self.post(guild, ev, content, embed, mentions)
+        await audit(self.bot, guild, actor, "Event ended" if actor else "Event ended automatically", ev["name"],
+                    guild_display(guild_row) + note.replace("\n", " · "))
+        return posted, embed, note
+
+    @tasks.loop(minutes=AUTO_END_MINUTES)
+    async def auto_end(self) -> None:
+        try:
+            await self.end_due()
+        except Exception:
+            log.exception("Automatic event end failed")
+
+    @auto_end.before_loop
+    async def _wait_ready_end(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def end_due(self) -> int:
+        """End every running event whose end time has passed. Returns how many were ended."""
+        ended = 0
+        for ev in await self.bot.db.due_events():
+            guild = self.bot.get_guild(ev["server_id"])
+            guild_row = await self.bot.db.get_guild_by_id(ev["guild_id"])
+            if guild is None or guild_row is None:
+                continue
+            try:
+                posted, _, note = await self.finish(guild, ev, guild_row, None)
+            except BotError:
+                continue   # ended by hand in the meantime
+            except Exception:
+                log.exception("Could not end event %s", ev["name"])
+                continue
+            ended += 1
+            if not posted:
+                log.warning("Event %s ended, but its results could not be posted", ev["name"])
+        return ended
+
+    # ---- commands ---------------------------------------------------------------------
+    @app_commands.command(name="create", description="Set up an event that tracks a WoW: Forever guild's statistics")
+    @app_commands.describe(
+        name="The event's name, used by /event start, end, edit and status",
+        track="Which statistic to rank players by",
+        ends=f"When it ends, Pacific time, e.g. {END_EXAMPLE} or 2026-12-10 8:00 PM. The bot ends it then",
+        start_now="Start it straight away (default: wait for /event start)",
+        reward="What the winners get (optional)",
+        sponsor="In-game name of the player sponsoring the event (optional); shown as text, nobody is tagged",
+        guild="Only needed if you can run events for more than one WoW: Forever guild",
+    )
+    @app_commands.choices(track=[app_commands.Choice(name=label, value=key) for key, label in TRACK_LABELS.items()])
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def create(
+        self, interaction: discord.Interaction, name: app_commands.Range[str, 1, MAX_NAME], track: str,
+        ends: app_commands.Range[str, 1, 40], start_now: bool = False,
+        reward: Optional[app_commands.Range[str, 1, MAX_REWARD]] = None, guild: Optional[str] = None,
+        sponsor: Optional[app_commands.Range[str, 1, MAX_SPONSOR]] = None,
+    ):
+        name = " ".join(name.split())
+        if not name:
+            raise BotError("Give the event a name.")
+        if track not in TRACK_CHOICES:
+            raise BotError("Pick what to track from the list.")
+        try:
+            ends_at = parse_end(ends)
+        except ValueError as exc:
+            raise BotError(str(exc))
+        row = await self.pick_guild(interaction, guild)
+        if await self.bot.db.find_open_event(interaction.guild_id, name) is not None:
+            raise BotError(f"There is already an event called **{discord.utils.escape_markdown(name)}**. Pick another name.")
+        reward = reward.strip() if reward and reward.strip() else None
+        sponsor_name = (" ".join(sponsor.split()) or None) if sponsor else None
+        stats = TRACK_CHOICES[track]
+        if start_now:
+            await interaction.response.defer(ephemeral=True, thinking=True)   # reading Battle.net takes a while
+        event_id = await self.bot.db.add_event(
+            interaction.guild_id, row["id"], name, stats, reward, interaction.user.id, sponsor_name, ends_at,
+        )
+        await audit(self.bot, interaction.guild, interaction.user, "Event created", name,
+                    f"{guild_display(row)} · tracking {tracked_text(stats)} · ends {ends_at}"
+                    + (f" · reward: {reward}" if reward else "") + (f" · sponsor: {sponsor_name}" if sponsor_name else ""))
+        text = (
+            f"Created **{discord.utils.escape_markdown(name)}** for **{row['name']}**, tracking {tracked_text(stats)}."
+            + f"\n⏰ Ends {timestamp(ends_at)} ({timestamp(ends_at, 'R')}); the bot posts the results then."
+            + (f"\n🤝 Sponsored by {discord.utils.escape_markdown(sponsor_name)}" if sponsor_name else "")
+            + (f"\n🎁 Reward: {reward}" if reward else "")
+        )
+        if not start_now:
+            await interaction.response.send_message(
+                text + f"\nStart it with `/event start name:{name}`.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        try:
+            text += "\n" + await self.begin(interaction.guild, await self.bot.db.get_event(event_id), row, interaction.user)
+        except BotError as exc:
+            text += f"\n⚠️ It was created but not started: {exc}"
+        await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name="start", description="Start an event: record everyone's current totals")
+    @app_commands.describe(name="The event to start")
+    @app_commands.autocomplete(name=created_autocomplete)
+    async def start(self, interaction: discord.Interaction, name: str):
+        ev = await self.require_event(interaction, name)
+        guild_row = await self.require_runner(interaction, ev)
+        if ev["status"] != "created":
+            raise BotError(f"**{ev['name']}** is already running.")
+        if is_past(ev["ends_at"]):
+            raise BotError(f"**{ev['name']}**'s end time has passed. Set a new one with `/event edit`, or `/event cancel` it.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(await self.begin(interaction.guild, ev, guild_row, interaction.user), ephemeral=True)
+
+    @app_commands.command(name="end", description="End an event now and post the results")
+    @app_commands.describe(name="The event to end")
+    @app_commands.autocomplete(name=running_autocomplete)
+    async def end(self, interaction: discord.Interaction, name: str):
+        ev = await self.require_event(interaction, name)
+        guild_row = await self.require_runner(interaction, ev)
+        if ev["status"] != "running":
+            raise BotError(f"**{ev['name']}** hasn't started. Use `/event start` first, or `/event cancel` to drop it.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        posted, embed, note = await self.finish(interaction.guild, ev, guild_row, interaction.user)
         if posted:
             await interaction.followup.send(f"Ended **{discord.utils.escape_markdown(ev['name'])}** and posted the results.{note}", ephemeral=True)
         else:
@@ -299,6 +376,25 @@ class Events(commands.GroupCog, group_name="event", group_description="Run stat-
                 f"Ended the event, but I couldn't post in the guild's welcome channel. Here are the results.{note}",
                 embed=embed, ephemeral=True,
             )
+
+    @app_commands.command(name="edit", description="Change when an event ends")
+    @app_commands.describe(name="The event to change", ends=f"The new end time, Pacific time, e.g. {END_EXAMPLE}")
+    @app_commands.autocomplete(name=open_autocomplete)
+    async def edit(self, interaction: discord.Interaction, name: str, ends: app_commands.Range[str, 1, 40]):
+        ev = await self.require_event(interaction, name)
+        guild_row = await self.require_runner(interaction, ev)
+        try:
+            ends_at = parse_end(ends)
+        except ValueError as exc:
+            raise BotError(str(exc))
+        if not await self.bot.db.set_event_end(ev["id"], ends_at):
+            raise BotError(f"**{ev['name']}** has already ended.")
+        await audit(self.bot, interaction.guild, interaction.user, "Event end time changed", ev["name"],
+                    f"{guild_display(guild_row)} · {ev['ends_at'] or 'none'} → {ends_at}")
+        await interaction.response.send_message(
+            f"**{discord.utils.escape_markdown(ev['name'])}** now ends {timestamp(ends_at)} ({timestamp(ends_at, 'R')}).",
+            ephemeral=True,
+        )
 
     @app_commands.command(name="status", description="Show the current standings of a running event")
     @app_commands.describe(name="The event to show")
