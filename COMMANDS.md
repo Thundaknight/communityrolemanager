@@ -3,7 +3,7 @@
 Every slash command and button the bot has. This file is the single command reference: update it
 whenever a command is added, removed, renamed, or its options, permissions or behaviour change.
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-08_
 
 **Who** column: see [Permissions](BOT_GUIDE.md#permissions) in the bot guide for what Admin,
 Officer and Officer+ mean.
@@ -21,7 +21,7 @@ Leave it empty for STFC and EVE.
 | --- | --- |
 | `/config auditlog channel` | Channel where every bot action is logged. |
 | `/config adminrole [role]` | Extra role that counts as bot admin; empty clears it. Only Manage Server holders can change it. |
-| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard`, `/questboard`, `/honorboard` and `/event status` to one channel; empty allows any channel. |
+| `/config statschannel [channel]` | Limit `/player stats`, `/deathboard`, `/questboard`, `/honorboard`, `/event status`, `/rank` and `/progress` to one channel; empty allows any channel. |
 | `/config show` | Show the current settings. |
 
 ### Games: `/game` (Admin)
@@ -102,6 +102,20 @@ autocomplete with the events that command can act on. See [Events](BOT_GUIDE.md#
 | `/event end name` | Admin, Officer+ of that guild | Ends a running event before its end time (the bot does the same by itself when the end time passes, within a minute). Takes a final reading and posts the results (top five per statistic, reward) in the guild's welcome channel. The message names the winner of each statistic (everyone tied for first) and tags them if registered and still in the server; an alt's win tags its owner, and an unregistered winner is named in bold. If Battle.net can't be read, the last refresh is used. The name can then be reused. |
 | `/event edit name ends` | Admin, Officer+ of that guild | Changes when an event ends, before or after it starts. Same format as `/event create`; must be in the future. |
 | `/event cancel name` | Admin, Officer+ of that guild | Deletes an event that hasn't ended, without posting anything. |
+
+### Rank ladder: `/ladder`, `/rank`, `/progress` (WoW: Forever)
+
+Per-character guild ranks, promoted one rank per week from Battle.net and the GuildOS addon's Roster
+export. See [Rank ladder](BOT_GUIDE.md#rank-ladder-wow-forever) in the guide for the ranks and rules.
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/ladder roles [rank] [role] [guild]` | Admin | Sets the Discord role for a rank (2 Pupil to 10 Headmaster); no `role` clears it; no `rank` lists them all. Frostling (rank 1) is always the guild's member role. The role can't be the guild's member, initiate or officer role, or another rank's role. Players' roles are brought up to date straight away. Private reply. |
+| `/ladder update roster [guild]` | Admin, Officer+ of that guild | The Saturday update. `roster` is the **Roster** CSV exported by GuildOS (the Attendance export isn't needed). Reads the live Battle.net roster, works out this week's changes and shows a private preview with a full list attached. Nothing changes until **Apply**: then ranks are saved, Discord roles follow, one promotion post goes to the welcome channel (registered players tagged, others marked "(unlinked)"), and a summary with the in-game ranks to set goes to the officer channel. Inactive drops (30+ days) are silent (officer channel only). Every registered player keeps the member role (Frostling) plus one rank role. Run it after 12:00 PM Pacific on Saturday; earlier counts toward the week that is ending. The guild needs a welcome and an officer channel. |
+| `/ladder set character [rank] [skip_promotion] [guild]` | Admin, Officer+ of that guild | Sets a character's rank by hand (not counted as that week's promotion), and/or `skip_promotion` Yes/No: Yes blocks this character's Saturday promotion for the current week, No lifts it. Icewarden and Headmaster can only be given, or changed, by admins. `character` is the in-game name (part of it works if only one matches). Private reply. |
+| `/ladder lead character [remove] [guild]` | Admin, Officer+ of that guild | Records one event the character led (Frostsage needs 5). `remove` Yes takes one away. Private reply. |
+| `/rank [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Rank card: current rank and since when, whether they're eligible for the next promotion (and what's missing if not), level, class, time in the guild, Discord link, raid attendance, max-rank professions, events led, Hall of Fewest Deaths place, last 3 rank changes and the player's other characters. `member` shows their main; `ingame_name` any character on the in-game roster; neither shows you. Public card, private errors; same channel limit as `/player stats`. |
+| `/progress [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Checklist for the next rank with numbers (✅ met, ☐ not yet, ❔ unknown), e.g. `Level 37/40`, `9/14 days in the guild`, plus the "online in the last 7 days" check. Same options and channel limit as `/rank`. |
 
 ### Buttons (not slash commands)
 

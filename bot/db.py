@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -284,9 +284,47 @@ CREATE TABLE event_progress (
 # automatically once it passes. Events created before this have NULL and only end with /event end.
 _SCHEMA_V14 = "ALTER TABLE events ADD COLUMN ends_at TEXT;"
 
+# v15: the WoW: Forever rank ladder. `guilds.ladder_roles` maps rank (2-10, as text) to a Discord role id;
+# rank 1 (Frostling) is the guild's member role. `ladder` holds each character's official rank (one row per
+# character, linked or not) with the latest GuildOS values; `promoted_at` is the last Saturday promotion and
+# `skip_week` the time an officer blocked this week's promotion, both UTC. `joined` is the day time in the
+# guild counted from at the last update, so a rejoin can be spotted. `ladder_history` records every change.
+_SCHEMA_V15 = """
+ALTER TABLE guilds ADD COLUMN ladder_roles TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE ladder (
+    guild_id    INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    char_key    TEXT    NOT NULL,
+    ingame_name TEXT    NOT NULL,
+    rank        INTEGER NOT NULL DEFAULT 1,
+    rank_since  TEXT,
+    promoted_at TEXT,
+    skip_week   TEXT,
+    joined      TEXT,
+    events_led  INTEGER NOT NULL DEFAULT 0,
+    class_name  TEXT,
+    attendance  REAL,
+    last_seen   TEXT,
+    imported_at TEXT,
+    PRIMARY KEY (guild_id, char_key)
+);
+CREATE TABLE ladder_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id    INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    char_key    TEXT    NOT NULL,
+    ingame_name TEXT    NOT NULL,
+    old_rank    INTEGER NOT NULL,
+    new_rank    INTEGER NOT NULL,
+    reason      TEXT    NOT NULL,
+    by_user     INTEGER,
+    at          TEXT    NOT NULL
+);
+CREATE INDEX idx_ladder_history ON ladder_history (guild_id, char_key, id);
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
+    15: _SCHEMA_V15,
 }
 
 # Columns /guild commands are allowed to change.
@@ -306,6 +344,7 @@ GUILD_EDITABLE = {
     "death_champion_role_id",
     "quest_champion_role_id",
     "honor_champion_role_id",
+    "ladder_roles",
 }
 
 
@@ -654,6 +693,96 @@ class Database:
 
     async def event_progress(self, event_id: int) -> list[aiosqlite.Row]:
         return await self._all("SELECT * FROM event_progress WHERE event_id = ?", (event_id,))
+
+    # ---- rank ladder ----------------------------------------------------------
+    async def get_ladder(self, guild_id: int, char_key: str) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM ladder WHERE guild_id = ? AND char_key = ?", (guild_id, char_key))
+
+    async def ladder_rows(self, guild_id: int) -> dict[str, aiosqlite.Row]:
+        rows = await self._all("SELECT * FROM ladder WHERE guild_id = ?", (guild_id,))
+        return {r["char_key"]: r for r in rows}
+
+    async def _ensure_ladder(self, guild_id: int, char_key: str, ingame_name: str) -> None:
+        await self.conn.execute(
+            "INSERT INTO ladder (guild_id, char_key, ingame_name) VALUES (?, ?, ?) "
+            "ON CONFLICT (guild_id, char_key) DO UPDATE SET ingame_name = excluded.ingame_name",
+            (guild_id, char_key, ingame_name),
+        )
+
+    async def _write_rank(
+        self, guild_id: int, char_key: str, ingame_name: str, new_rank: int, reason: str, by_user: Optional[int],
+        promoted: bool = False, at: Optional[str] = None,
+    ) -> None:
+        at = at or now()
+        await self._ensure_ladder(guild_id, char_key, ingame_name)
+        row = await self._one("SELECT rank FROM ladder WHERE guild_id = ? AND char_key = ?", (guild_id, char_key))
+        old = row["rank"] if row else 1
+        await self.conn.execute(
+            "UPDATE ladder SET rank = ?, rank_since = ?" + (", promoted_at = ?" if promoted else "")
+            + " WHERE guild_id = ? AND char_key = ?",
+            (new_rank, at, *((at,) if promoted else ()), guild_id, char_key),
+        )
+        await self.conn.execute(
+            "INSERT INTO ladder_history (guild_id, char_key, ingame_name, old_rank, new_rank, reason, by_user, at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, char_key, ingame_name, old, new_rank, reason, by_user, at),
+        )
+
+    async def set_ladder_rank(
+        self, guild_id: int, char_key: str, ingame_name: str, new_rank: int, reason: str, by_user: Optional[int],
+    ) -> None:
+        """A manual rank change (/ladder set). It isn't a Saturday promotion, so `promoted_at` stays as it was."""
+        await self._write_rank(guild_id, char_key, ingame_name, new_rank, reason, by_user)
+        await self.conn.commit()
+
+    async def set_ladder_skip(self, guild_id: int, char_key: str, ingame_name: str, at: Optional[str]) -> None:
+        """Block this week's Saturday promotion (`at` = now) or lift the block (None)."""
+        await self._ensure_ladder(guild_id, char_key, ingame_name)
+        await self.conn.execute(
+            "UPDATE ladder SET skip_week = ? WHERE guild_id = ? AND char_key = ?", (at, guild_id, char_key)
+        )
+        await self.conn.commit()
+
+    async def add_events_led(self, guild_id: int, char_key: str, ingame_name: str, delta: int) -> int:
+        """Change a character's events-led count (never below 0) and return the new count."""
+        await self._ensure_ladder(guild_id, char_key, ingame_name)
+        await self.conn.execute(
+            "UPDATE ladder SET events_led = MAX(0, events_led + ?) WHERE guild_id = ? AND char_key = ?",
+            (delta, guild_id, char_key),
+        )
+        await self.conn.commit()
+        row = await self.get_ladder(guild_id, char_key)
+        return row["events_led"]
+
+    async def apply_ladder(
+        self, guild_id: int, imports: list[dict[str, Any]], changes: list[tuple[str, str, int, str]],
+        by_user: Optional[int],
+    ) -> None:
+        """One Saturday update, in one transaction: the imported values for every roster character
+        (dicts with key, name, class_name, attendance, last_seen, joined), then the rank changes as
+        (key, name, new rank, reason). Only "promote" sets `promoted_at`."""
+        at = now()
+        try:
+            for i in imports:
+                await self._ensure_ladder(guild_id, i["key"], i["name"])
+                await self.conn.execute(
+                    "UPDATE ladder SET class_name = COALESCE(?, class_name), attendance = ?, last_seen = ?, "
+                    "joined = ?, imported_at = ? WHERE guild_id = ? AND char_key = ?",
+                    (i.get("class_name") or None, i.get("attendance"), i.get("last_seen"), i.get("joined"), at,
+                     guild_id, i["key"]),
+                )
+            for key, name, new_rank, reason in changes:
+                await self._write_rank(guild_id, key, name, new_rank, reason, by_user, promoted=reason == "promote", at=at)
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
+
+    async def ladder_history(self, guild_id: int, char_key: str, limit: int = 3) -> list[aiosqlite.Row]:
+        return await self._all(
+            "SELECT * FROM ladder_history WHERE guild_id = ? AND char_key = ? ORDER BY id DESC LIMIT ?",
+            (guild_id, char_key, limit),
+        )
 
     # ---- officers ---------------------------------------------------------
     async def get_officer(self, guild_id: int, user_id: int) -> Optional[aiosqlite.Row]:

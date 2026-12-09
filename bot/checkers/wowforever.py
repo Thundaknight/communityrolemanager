@@ -510,6 +510,20 @@ class WowForeverChecker(Checker):
         )
 
 
+    async def professions(self, link: str, entry: RosterEntry) -> Optional[list[tuple[str, Optional[int], Optional[int]]]]:
+        """Primary professions of one roster member for the rank ladder, or None if Battle.net can't say
+        (no profile below level 10, or a failed request)."""
+        match = _LINK.match(link or "")
+        if not match:
+            raise CheckError("this guild's link is not in the form region:guild-name. Run /guild link again.")
+        slug = entry.key or re.sub(r"\s+", "-", normalize_name(entry.name))
+        status, data = await self._client.get(match[1], f"/profile/wow/character/{slug}/professions")
+        if status == 429:
+            raise CheckError("Battle.net says too many requests were made; try again in a minute")
+        if status != 200 or not isinstance(data, dict):
+            return None
+        return parse_professions(data)
+
     async def event_stats(self, link: str, entry: RosterEntry) -> dict[str, int]:
         """Current totals of the statistics /event can track, for one roster member.
 
@@ -538,9 +552,11 @@ if __name__ == "__main__":  # pragma: no cover
 
     from . import check_player
 
-    args = [a for a in sys.argv[1:] if a not in ("--raw", "--stats")]
+    args = [a for a in sys.argv[1:] if a not in ("--raw", "--stats", "--dungeons")]
     if len(args) != 3:
-        raise SystemExit('usage: python -m bot.checkers.wowforever <region> "<guild name>" "<First Surname>" [--raw] [--stats]')
+        raise SystemExit(
+            'usage: python -m bot.checkers.wowforever <region> "<guild name>" "<First Surname>" [--raw] [--stats] [--dungeons]'
+        )
 
     async def main() -> None:
         checker = WowForeverChecker()
@@ -549,6 +565,45 @@ if __name__ == "__main__":  # pragma: no cover
         except ValueError as exc:
             raise SystemExit(str(exc))
         print("Link:", link)
+        if "--dungeons" in sys.argv:
+            # Shows what Battle.net exposes about dungeon and raid progress for one character, to
+            # decide how a dungeon-run check could confirm a final-boss kill.
+            region = link.split(":", 1)[0]
+            slug = re.sub(r"\s+", "-", normalize_name(args[2]))
+            base = f"/profile/wow/character/{slug}"
+            try:
+                status, data = await checker._client.get(region, base + "/achievements/statistics")
+            except CheckError as exc:
+                raise SystemExit(f"Request failed: {exc}")
+            print("statistics: HTTP", status)
+            if isinstance(data, dict):
+                print("Statistic categories:")
+                for cat in data.get("categories") or []:
+                    if isinstance(cat, dict):
+                        subs = [_name(s.get("name")) for s in cat.get("sub_categories") or [] if isinstance(s, dict)]
+                        line = f"  {_name(cat.get('name'))} ({len(cat.get('statistics') or [])} stats)"
+                        print(line + (": " + ", ".join(subs) if subs else ""))
+                shown = 0
+                for path, stat in _walk_statistics_with_path(data.get("categories")):
+                    name = _name(stat.get("name"))
+                    text = (name + " " + " ".join(path)).casefold()
+                    if any(w in text for w in ("dungeon", "raid", "boss", "instance", " kills (")):
+                        print(f"  {' > '.join(path)} | {name} = {stat.get('quantity')}")
+                        shown += 1
+                print(f"{shown} dungeon/raid statistics")
+            else:
+                print(str(data)[:600])
+            # Retail also has per-character encounter endpoints; check whether Forever does.
+            for extra in ("/encounters", "/encounters/dungeons", "/encounters/raids"):
+                try:
+                    st, body = await checker._client.get(region, base + extra)
+                except CheckError as exc:
+                    print(f"{extra}: request failed: {exc}")
+                    continue
+                print(f"{extra}: HTTP {st}")
+                if st == 200 and body is not None:
+                    print("  ", json.dumps(body, ensure_ascii=False)[:1500])
+            return
         if "--stats" in sys.argv:
             # Lists every death and quest statistic Battle.net returns, and what the level-60
             # announcement would count, so the names can be checked against the real API.

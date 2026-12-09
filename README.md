@@ -237,7 +237,7 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/officer add`, `/officer remove` | Officer+, Admin | Assign or unassign ordinary officers |
 | `/officer level` | Admin | Raise to Officer+ or lower back to officer |
 | `/officer list` | Officer, Officer+, Admin | Show a guild's officers |
-| `/config auditlog`, `/config adminrole`, `/config statschannel [channel]`, `/config show` | Admin | Server-wide settings. `statschannel` limits `/player stats`, `/deathboard`, `/questboard`, `/honorboard` and `/event status` to one channel (empty = any channel) |
+| `/config auditlog`, `/config adminrole`, `/config statschannel [channel]`, `/config show` | Admin | Server-wide settings. `statschannel` limits `/player stats`, `/deathboard`, `/questboard`, `/honorboard`, `/event status`, `/rank` and `/progress` to one channel (empty = any channel) |
 | `/addplayer playername guild member [extra] [send_welcome]` | Officer, Officer+, Admin | Add an existing player with no application. Moves them if they are in another guild of the same game. `send_welcome` (Yes/No, default No) also posts the guild's welcome message |
 | `/rewelcome guild member` | Officer, Officer+, Admin | Post a registered player's welcome message again in the guild's welcome channel |
 | `/removeplayer guild member` | Officer of that guild, Officer+, Admin | Remove a player and their role. If they hold the guild role but were never registered, just the role is removed |
@@ -257,6 +257,11 @@ docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" 
 | `/event status name` | Anyone | Current standings of a running event (refreshed every 15 minutes): top five plus your own characters. Public; same channel limit as `/deathboard` |
 | `/event edit name ends` | Admin, Officer+ of that guild | Change when an event ends |
 | `/event cancel name` | Admin, Officer+ of that guild | Delete an event that hasn't ended, without posting |
+| `/ladder roles [rank] [role] [guild]` | Admin | Set (or list) the Discord role for each rank of the WoW: Forever rank ladder. Frostling is the guild's member role |
+| `/ladder update roster [guild]` | Admin, Officer+ of that guild | Saturday update from the GuildOS Roster CSV: private preview, then **Apply** saves ranks, updates roles, posts the promotions in the welcome channel and a summary in the officer channel |
+| `/ladder set character [rank] [skip_promotion] [guild]` | Admin, Officer+ of that guild | Set a character's rank by hand and/or skip its promotion this week. Icewarden and Headmaster: admins only |
+| `/ladder lead character [remove] [guild]` | Admin, Officer+ of that guild | Count an event a character led (for Frostsage) |
+| `/rank [member] [ingame_name]` / `/progress [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | A character's rank card with next-promotion eligibility / the checklist for the next rank. Public; same channel limit as `/deathboard` |
 | `/linkname guild playername [extra]` | Members who already hold that guild's role | Register your own in-game name with no application. For members who had the role before the bot was set up. One use per guild; officers correct mistakes with `/editplayer` |
 | `/mynames` | Everyone | Your own registrations and pending applications |
 

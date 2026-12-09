@@ -44,7 +44,7 @@ def test_upgrade_keeps_everything(tmp_path):
             "officer_channel_id": 42, "ingame_link": "717:2549187814", "welcome_message": "hi {member}",
             "panel_channel_id": 70, "panel_message_id": 7001, "created_at": "x", "initiate_role_id": 90, "daily_check_enabled": 1,
             "death_champion_role_id": None, "quest_champion_role_id": None, "honor_champion_role_id": None,
-            "game_name": 0, "checker": 0,
+            "ladder_roles": "{}", "game_name": 0, "checker": 0,
         }
         assert (await db.get_officer(7, 200))["level"] == "officer_plus"
         assert (await db.get_member(7, 300))["ingame_name"] == "Kirk"

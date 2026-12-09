@@ -176,6 +176,9 @@ docker exec arctic-role-bot python -m bot.checkers.wowforever eu "Frost Wardens"
 # WoW: Forever statistics: lists every death, quest and battleground statistic Battle.net returns for a
 # character, and what the level-60 announcement would show (the guild name is only used to build the link)
 docker exec arctic-role-bot python -m bot.checkers.wowforever eu "Frost Wardens" "Firstname Surname" --stats
+# WoW: Forever dungeons/raids: lists the statistic categories, every dungeon/raid/boss statistic, and
+# whether the per-character /encounters endpoints exist (probe for a dungeon-run check)
+docker exec arctic-role-bot python -m bot.checkers.wowforever eu "Frost Wardens" "Firstname Surname" --dungeons
 # EVE: corp name, character name (--raw prints CCP's answer)
 docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" "Character Name" --raw
 ```
@@ -382,6 +385,55 @@ period they control. Commands: see [`COMMANDS.md`](COMMANDS.md#events-event-wow-
 - **Relinking:** if `/guild link` changes the guild's link during an event, refreshes stop for that
   event and `/event end` uses the numbers from before.
 
+### Rank ladder (WoW: Forever)
+
+Per-character guild ranks earned from in-game progress, promoted once a week. The bot's database is the
+official rank list. Commands: see [`COMMANDS.md`](COMMANDS.md#rank-ladder-ladder-rank-progress-wow-forever).
+
+| # | Rank | Needs (each rank includes the ones below) |
+| --- | --- | --- |
+| 1 | Frostling | Joined (the guild's member role) |
+| 2 | Pupil | Level 20 |
+| 3 | Scholar | Level 40 + 14 days in the guild |
+| 4 | Rimewalker | Level 50 + 30 days |
+| 5 | Snowcaller | Level 60 |
+| 6 | Glacial Adept | Level 60 + 50% raid attendance **or** 1 max-rank profession |
+| 7 | Frostkeeper | 50% raid attendance + 2 max-rank professions |
+| 8 | Frostsage | Frostkeeper + led 5 events (`/ladder lead`) |
+| 9-10 | Icewarden, Headmaster | Appointed by an admin (`/ladder set`) |
+
+- **Setup:** an admin creates a role for ranks 2-10 and links each with `/ladder roles` (the bot's role must
+  be above them). The guild needs an in-game link, a welcome channel, an officer channel and the daily
+  check on (it tracks time in the guild).
+- **Saturday update:** after 12:00 PM Pacific, an officer exports the **Roster** CSV from GuildOS and runs
+  `/ladder update` with it. The preview lists promotions, silent inactive drops, rejoin resets and who
+  qualifies but is held. **Apply** saves it all; **Cancel** (or ignoring it for 15 minutes) changes nothing.
+- **One rank per week:** the promotion week runs Saturday 12:00 PM to Saturday 11:59 AM Pacific
+  (`EVENT_TIMEZONE`). A character moves up at most one rank per week, even if it qualifies for more, and
+  everyone starts at Frostling. Running the update twice in a week won't promote anyone twice.
+  `/ladder set ... skip_promotion:Yes` holds one character back for the current week.
+- **Activity:** a promotion needs the character online in the last 7 days, from GuildOS's `LastSeen`. An
+  empty `LastSeen` is "unknown" and doesn't block (the preview counts these). A `LastSeen` more than 30
+  days old drops the character at the next update, without a public post, but never below the highest of
+  Pupil to Snowcaller it still meets: level and time in the guild don't go down, so in practice only Glacial
+  Adept, Frostkeeper and Frostsage drop, to Snowcaller. Appointed ranks are never dropped, and nobody is
+  dropped while their level or time in the guild is unknown. Rejoining is the only way back to Frostling.
+- **Where the numbers come from:** level and roster membership from Battle.net (live); professions from
+  Battle.net for characters going for Glacial Adept and above (a max-rank profession is skill 300); time in
+  the guild from the daily check's roster snapshots, counted from 2026-12-05 at the earliest; raid
+  attendance (`Attendance%`) and last seen from the latest GuildOS import; events led from `/ladder lead`.
+  Characters below level 10 aren't on the Battle.net roster and stay Frostling. Names in the CSV that
+  aren't on the Battle.net roster are listed in the preview file and ignored.
+- **Discord roles:** ranks are per character; a registered player gets the role of their highest-ranked
+  character on the in-game roster and loses the other rank roles, so each player has exactly two: the
+  member role (Frostling, never removed and added back if missing, so the whole guild can be tagged) and
+  one rank role.
+  Characters of unregistered players are promoted too and shown as "(unlinked)" in the post.
+- **In game:** Battle.net can't change in-game ranks; the officer-channel summary lists every rank to set.
+- **Leaving:** a character's history is kept. If it rejoins later (its time in the guild restarts), the
+  next update puts it back at Frostling (appointed ranks are kept); the preview lists these.
+- `/rank` and `/progress` work any time and use the live roster, professions and the last import.
+
 ---
 
 ## Welcome message placeholders
@@ -452,6 +504,21 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-08 (dungeon probe)
+- New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and
+  encounter endpoints Battle.net returns for a character, to plan a dungeon-run check.
+
+### 2026-12-08 (rank ladder)
+- New WoW: Forever rank ladder with ten per-character ranks (Frostling to Headmaster) and weekly promotions,
+  one rank per week (Saturday 12:00 PM to 11:59 AM Pacific). See [Rank ladder](#rank-ladder-wow-forever).
+- New commands: `/ladder roles`, `/ladder update` (Saturday update from the GuildOS Roster CSV, with a
+  preview and Apply), `/ladder set` (manual rank, `skip_promotion`), `/ladder lead`, `/rank`, `/progress`.
+  `/config statschannel` now also limits `/rank` and `/progress`.
+- Promotions are posted together in the welcome channel; inactive drops (30+ days, never below
+  Snowcaller for a level 60 or the highest of Pupil-Snowcaller met) are silent and only listed in the officer channel with the in-game ranks to set.
+- Setup: create the rank roles (2-10), put the bot's role above them and link them with `/ladder roles`.
+  Database upgrade to version 15 (runs automatically). Rebuild the container. No new `.env` values.
 
 ### 2026-12-03 (event end times)
 - `/event create` now requires `ends`, the end date and time in Pacific time (e.g. `2026-12-10 20:00`),
