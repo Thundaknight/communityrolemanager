@@ -820,7 +820,12 @@ class RankCommands(commands.Cog):
         embed.add_field(name="⏭️ Next Promotion", value=status_line(st)[:1024], inline=False)
         owner = owner_of(data.owners, entry)
         discord_text = who(owner, discord_guild).strip(" ()") if owner else "unlinked"
-        cls = (r["class_name"] if r is not None and r["class_name"] else None) or "unknown"
+        # Live from Battle.net like /player stats; the last GuildOS import is the fallback.
+        try:
+            cls = await get_checker("wowforever").class_name(g["ingame_link"], entry) if (entry.level or 0) >= 10 else None
+        except CheckError:
+            cls = None
+        cls = cls or (r["class_name"] if r is not None and r["class_name"] else None) or "unknown"
         embed.add_field(name="📋 General Info", value=(
             f"Level: {entry.level if entry.level is not None else 'unknown'}\nClass: {cls}\n"
             f"Time in the guild: {'unknown' if facts.days is None else f'{facts.days} days'}\nDiscord: {discord_text}"

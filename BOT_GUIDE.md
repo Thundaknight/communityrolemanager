@@ -509,6 +509,10 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and
   encounter endpoints Battle.net returns for a character, to plan a dungeon-run check.
 
+### 2026-12-09 (`/rank` class)
+- `/rank` reads the character's class live from Battle.net (as `/player stats` does) instead of only from the
+  last GuildOS import, so it no longer shows "unknown" before the first import. Rebuild the container.
+
 ### 2026-12-08 (rank ladder)
 - New WoW: Forever rank ladder with ten per-character ranks (Frostling to Headmaster) and weekly promotions,
   one rank per week (Saturday 12:00 PM to 11:59 AM Pacific). See [Rank ladder](#rank-ladder-wow-forever).

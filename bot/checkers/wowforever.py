@@ -524,6 +524,17 @@ class WowForeverChecker(Checker):
             return None
         return parse_professions(data)
 
+    async def class_name(self, link: str, entry: RosterEntry) -> Optional[str]:
+        """A roster member's class from its character profile, or None if Battle.net can't say."""
+        match = _LINK.match(link or "")
+        if not match:
+            raise CheckError("this guild's link is not in the form region:guild-name. Run /guild link again.")
+        slug = entry.key or re.sub(r"\s+", "-", normalize_name(entry.name))
+        status, profile = await self._client.get(match[1], f"/profile/wow/character/{slug}")
+        if status != 200 or not isinstance(profile, dict):
+            return None
+        return _name(profile.get("character_class")) or None
+
     async def event_stats(self, link: str, entry: RosterEntry) -> dict[str, int]:
         """Current totals of the statistics /event can track, for one roster member.
 

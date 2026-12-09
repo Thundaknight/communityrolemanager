@@ -144,6 +144,8 @@ class FakeBattleNet:
         if path.endswith("/professions"):
             return 200, {"primaries": [{"profession": {"name": n}, "tiers": [{"skill_points": s, "max_skill_points": 300}]}
                                        for n, s in c["professions"]]}
+        if path == f"/profile/wow/character/{slug}":
+            return 200, {"name": c["name"], "level": c["level"], "character_class": {"name": "Priest"}}
         return 404, {}
 
 
@@ -309,6 +311,7 @@ def test_rank_and_progress_cards(bnet):
         assert fields["🎖️ Current Rank"].startswith("**Pupil** (rank 2 of 10)")
         # A week later: level 60 and 42 days in the guild, so Scholar is next.
         assert fields["⏭️ Next Promotion"].startswith("✅ **Eligible** for **Scholar**")
+        assert "Class: Priest" in fields["📋 General Info"]   # live from Battle.net, not the CSV's "Mage"
         assert "Raid attendance: 20%" in fields["🏅 Standing"] and "Alchemy" in fields["🏅 Standing"]
         assert "Cy Alt (Pupil)" in fields["👥 Other Characters"]
         assert "Frostling → Pupil (Saturday promotion)" in fields["📜 Rank History"]
