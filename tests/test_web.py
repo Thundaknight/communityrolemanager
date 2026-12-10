@@ -103,9 +103,13 @@ def test_guild_page_inactive_toggle_and_csrf(bnet):
         env, row, cog, ann = await world(bnet)
         app, client = await client_for(env, cog, user=env.admin.id)
         session = await log_in(client)
+        await env.db.add_alt(SERVER, row["id"], 70, "Dee Lowlevel", {}, None)   # registered, not on Battle.net
         text = await (await client.get(f"/guild/{row['id']}")).text()
         assert "Nick70" in text and "Ann Climber" in text and "Cy Alt" in text      # Discord, main, alt
-        assert "Bob Lowbie" in text and "unlinked" in text and "Mark inactive" in text
+        assert "Alt of Ann Climber" in text and "Bob Lowbie" in text and "unlinked" in text
+        assert "Mark inactive" in text and 'class="search"' in text and 'th data-type="num"' in text
+        assert "Dee Lowlevel" in text and "Not on the in-game roster" in text
+        assert text.count("Registered players") == 0                                  # one merged table
         # No CSRF token: refused.
         r = await client.post(f"/guild/{row['id']}/inactive", data={"key": "bob-lowbie"})
         assert r.status == 403
@@ -142,6 +146,14 @@ def test_upload_preview_and_apply(bnet):
         # The same preview can't be applied twice.
         text = await (await client.post(f"/guild/{row['id']}/apply", data={"csrf": csrf, "token": token})).text()
         assert "Preview expired" in text
+        # Without a new CSV: the last import is reused and keeps its values and date.
+        text = await (await client.post(f"/guild/{row['id']}/upload", data={"csrf": csrf, "reuse": "1"})).text()
+        assert "No new CSV: using the GuildOS import of" in text
+        token = re.search(r'name="token" value="([^"]+)"', text)[1]
+        before = await env.db.get_ladder(row["id"], "ann-climber")
+        await client.post(f"/guild/{row['id']}/apply", data={"csrf": csrf, "token": token})
+        after = await env.db.get_ladder(row["id"], "ann-climber")
+        assert after["attendance"] == before["attendance"] == 10 and after["imported_at"] == before["imported_at"]
         await client.close()
     run(go())
 

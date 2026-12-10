@@ -775,8 +775,9 @@ class Database:
         by_user: Optional[int],
     ) -> None:
         """One Saturday update, in one transaction: the imported values for every roster character
-        (dicts with key, name, class_name, attendance, last_seen, joined), then the rank changes as
-        (key, name, new rank, reason). Only "promote" sets `promoted_at`."""
+        (dicts with key, name, class_name, attendance, last_seen, joined, and optionally imported_at when an
+        earlier import is being reused), then the rank changes as (key, name, new rank, reason). "promote" sets
+        `promoted_at` and "demote" sets `demoted_at`."""
         at = now()
         try:
             for i in imports:
@@ -784,8 +785,8 @@ class Database:
                 await self.conn.execute(
                     "UPDATE ladder SET class_name = COALESCE(?, class_name), attendance = ?, last_seen = ?, "
                     "joined = ?, imported_at = ? WHERE guild_id = ? AND char_key = ?",
-                    (i.get("class_name") or None, i.get("attendance"), i.get("last_seen"), i.get("joined"), at,
-                     guild_id, i["key"]),
+                    (i.get("class_name") or None, i.get("attendance"), i.get("last_seen"), i.get("joined"),
+                     i.get("imported_at", at), guild_id, i["key"]),
                 )
             for key, name, new_rank, reason in changes:
                 await self._write_rank(guild_id, key, name, new_rank, reason, by_user, promoted=reason in ("promote", "demote"), at=at)

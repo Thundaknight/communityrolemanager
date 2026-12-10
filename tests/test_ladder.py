@@ -218,6 +218,21 @@ def test_full_saturday_run(bnet):
     run(go())
 
 
+def test_update_without_csv_reuses_last_import(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        await cog.apply_plan(env.guild, row, await cog.build_plan(row, csv_rows(Ann_Climber=55), SAT), env.admin)
+        plan = await cog.build_plan(row, None, SAT)
+        assert plan.reused and plan.reused_from
+        ann_import = next(i for i in plan.imports if i["key"] == "ann-climber")
+        assert ann_import["attendance"] == 55 and ann_import["imported_at"]
+        # The slash command takes no file.
+        i = env.interaction(env.admin)
+        await cog.update.callback(cog, i, None, None)
+        assert i.followup.send.call_args.kwargs["ephemeral"]
+    run(go())
+
+
 def test_next_week_climbs_one_more_and_professions_count(bnet):
     async def go():
         env, row, cog, ann = await world(bnet)

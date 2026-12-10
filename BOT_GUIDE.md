@@ -451,13 +451,15 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   everyone else sees "No access". It is checked on every page load, so losing the role locks you out at
   once. Logins last 7 days; "Log out" ends one.
 - **Guilds:** every guild of each server you can manage, with each registered player's Discord name,
-  in-game name and alts.
+  in-game name and alts. Every table has a search box and sorts by any column when its header is clicked.
 - **WoW: Forever guilds** also show:
-  - **Saturday update:** upload the GuildOS Roster CSV for the same preview as `/ladder update`; **Apply**
-    does exactly what the command does (promotion post, officer summary, roles). A preview expires after
-    15 minutes.
-  - **In-game roster:** every Battle.net character with level, rank, Discord link (or "unlinked") and a
-    **Mark inactive / Mark active** button. A marked character counts as last seen 7 days before the mark
+  - **Saturday update:** **Upload GuildOS Roster CSV and preview**, or **Preview without a new CSV** (reuses
+    the last import's attendance and last seen), for the same preview as `/ladder update`; **Apply** does
+    exactly what the command does (promotion post, officer summary, roles). A preview expires after 15 minutes.
+  - **Roster:** one table merging the Battle.net roster with the bot's registrations: character, main or
+    "alt of <main>" (or "unlinked"), Discord name, level, rank, status and a **Mark inactive / Mark active**
+    button. Registered characters Battle.net doesn't list (under level 10, not logged out yet, or gone from
+    the in-game guild) are shown greyed out as "Not on the in-game roster". A marked character counts as last seen 7 days before the mark
     (it overrides GuildOS's `LastSeen`): it can't be promoted, and once that reaches 30+ days it drops one
     rank per Saturday update, shown in the preview first (never below what its level and time in the
     guild earn). It stays marked until Mark active is pressed. Every toggle goes to the audit log.
@@ -548,6 +550,13 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and
   encounter endpoints Battle.net returns for a character, to plan a dungeon-run check.
+
+### 2026-12-10 (web page roster and update without a CSV)
+- Web page: WoW: Forever guilds show one merged roster (Battle.net characters and registered mains and alts);
+  every table has a search box and click-to-sort columns.
+- Saturday update without a new GuildOS file: the web page's **Preview without a new CSV** button, and
+  `/ladder update` with no `roster` attached, reuse the last import's attendance and last seen (kept with
+  their original import date). Rebuild the container.
 
 ### 2026-12-09 (inactive drops one rank per week)
 - An inactive character (GuildOS `LastSeen` or a web-page mark 30+ days old) now drops one rank per Saturday

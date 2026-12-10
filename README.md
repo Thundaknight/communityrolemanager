@@ -266,7 +266,7 @@ See [Officer web page](BOT_GUIDE.md#officer-web-page) in the guide.
 | `/event edit name ends` | Admin, Officer+ of that guild | Change when an event ends |
 | `/event cancel name` | Admin, Officer+ of that guild | Delete an event that hasn't ended, without posting |
 | `/ladder roles [rank] [role] [guild]` | Admin | Set (or list) the Discord role for each rank of the WoW: Forever rank ladder. Frostling is the guild's member role |
-| `/ladder update roster [guild]` | Admin, Officer+ of that guild | Saturday update from the GuildOS Roster CSV: private preview, then **Apply** saves ranks, updates roles, posts the promotions in the welcome channel and a summary in the officer channel |
+| `/ladder update [roster] [guild]` | Admin, Officer+ of that guild | Saturday update from the GuildOS Roster CSV (or the last import if none is attached): private preview, then **Apply** saves ranks, updates roles, posts the promotions in the welcome channel and a summary in the officer channel |
 | `/ladder set character [rank] [skip_promotion] [guild]` | Admin, Officer+ of that guild | Set a character's rank by hand and/or skip its promotion this week. Icewarden and Headmaster: admins only |
 | `/ladder lead character [remove] [guild]` | Admin, Officer+ of that guild | Count an event a character led (for Frostsage) |
 | `/rank [member] [ingame_name]` / `/progress [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | A character's rank card with next-promotion eligibility / the checklist for the next rank. Public; same channel limit as `/deathboard` |

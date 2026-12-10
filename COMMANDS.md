@@ -3,7 +3,7 @@
 Every slash command and button the bot has. This file is the single command reference: update it
 whenever a command is added, removed, renamed, or its options, permissions or behaviour change.
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-10_
 
 **Who** column: see [Permissions](BOT_GUIDE.md#permissions) in the bot guide for what Admin,
 Officer and Officer+ mean.
@@ -111,7 +111,7 @@ export. See [Rank ladder](BOT_GUIDE.md#rank-ladder-wow-forever) in the guide for
 | Command | Who | What it does |
 | --- | --- | --- |
 | `/ladder roles [rank] [role] [guild]` | Admin | Sets the Discord role for a rank (2 Pupil to 10 Headmaster); no `role` clears it; no `rank` lists them all. Frostling (rank 1) is always the guild's member role. The role can't be the guild's member, initiate or officer role, or another rank's role. Players' roles are brought up to date straight away. Private reply. |
-| `/ladder update roster [guild]` | Admin, Officer+ of that guild | The Saturday update. `roster` is the **Roster** CSV exported by GuildOS (the Attendance export isn't needed). Reads the live Battle.net roster, works out this week's changes and shows a private preview with a full list attached. Nothing changes until **Apply**: then ranks are saved, Discord roles follow, one promotion post goes to the welcome channel (registered players tagged, others marked "(unlinked)"), and a summary with the in-game ranks to set goes to the officer channel. Inactive characters (30+ days) drop one rank per week, silently (officer channel only). Every registered player keeps the member role (Frostling) plus one rank role. Run it after 12:00 PM Pacific on Saturday; earlier counts toward the week that is ending. The guild needs a welcome and an officer channel. |
+| `/ladder update [roster] [guild]` | Admin, Officer+ of that guild | The Saturday update. `roster` is the **Roster** CSV exported by GuildOS (the Attendance export isn't needed); leave it empty to reuse the last import's attendance and last seen. Reads the live Battle.net roster, works out this week's changes and shows a private preview with a full list attached. Nothing changes until **Apply**: then ranks are saved, Discord roles follow, one promotion post goes to the welcome channel (registered players tagged, others marked "(unlinked)"), and a summary with the in-game ranks to set goes to the officer channel. Inactive characters (30+ days) drop one rank per week, silently (officer channel only). Every registered player keeps the member role (Frostling) plus one rank role. Run it after 12:00 PM Pacific on Saturday; earlier counts toward the week that is ending. The guild needs a welcome and an officer channel. |
 | `/ladder set character [rank] [skip_promotion] [guild]` | Admin, Officer+ of that guild | Sets a character's rank by hand (not counted as that week's promotion), and/or `skip_promotion` Yes/No: Yes blocks this character's Saturday promotion for the current week, No lifts it. Icewarden and Headmaster can only be given, or changed, by admins. `character` is the in-game name (part of it works if only one matches). Private reply. |
 | `/ladder lead character [remove] [guild]` | Admin, Officer+ of that guild | Records one event the character led (Frostsage needs 5). `remove` Yes takes one away. Private reply. |
 | `/rank [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Rank card: current rank and since when, whether they're eligible for the next promotion (and what's missing if not), level, class, time in the guild, Discord link, raid attendance, max-rank professions, events led, Hall of Fewest Deaths place, last 3 rank changes and the player's other characters. `member` shows their main; `ingame_name` any character on the in-game roster; neither shows you. Public card, private errors; same channel limit as `/player stats`. |
@@ -120,7 +120,8 @@ export. See [Rank ladder](BOT_GUIDE.md#rank-ladder-wow-forever) in the guide for
 ### Officer web page (not a command)
 
 Bot admins and server administrators can also run the Saturday update (GuildOS upload, preview, Apply) and
-mark WoW: Forever characters inactive on the [officer web page](BOT_GUIDE.md#officer-web-page).
+mark WoW: Forever characters inactive on the [officer web page](BOT_GUIDE.md#officer-web-page), which also
+shows every guild's roster with search and sorting.
 
 ### Buttons (not slash commands)
 

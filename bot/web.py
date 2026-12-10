@@ -21,6 +21,7 @@ import html
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ import discord
 from aiohttp import web
 
 from .cogs.ladder import LadderData, owner_of, preview
+from .checkers import normalize_name
 from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
@@ -159,7 +161,54 @@ button{background:#2f6f9f;color:#fff;border:0;border-radius:6px;padding:6px 12px
 button.warn{background:#8f3b3b} button.plain{background:#3a4a5a}
 pre{white-space:pre-wrap;background:#0b1118;padding:12px;border-radius:6px}
 form.inline{display:inline}
+input.search{width:100%;max-width:420px;padding:6px 10px;margin:4px 0;border-radius:6px;border:1px solid #2b3a48;background:#0b1118;color:#e6edf3}
+th[data-type]{cursor:pointer;user-select:none} th[data-type]:hover{color:#fff}
+th.asc::after{content:" ▲"} th.desc::after{content:" ▼"} tr.missing td{color:#8b9bab}
 """
+
+# Search box and click-to-sort for every table made by table() below. No libraries.
+JS = """
+document.querySelectorAll('input.search').forEach(function(box){
+  box.addEventListener('input', function(){
+    var q = box.value.trim().toLowerCase();
+    document.querySelectorAll('#' + box.dataset.table + ' tbody tr').forEach(function(tr){
+      tr.style.display = !q || (tr.dataset.search || '').indexOf(q) !== -1 ? '' : 'none';
+    });
+  });
+});
+document.querySelectorAll('table.sortable th[data-type]').forEach(function(th){
+  th.addEventListener('click', function(){
+    var tbody = th.closest('table').querySelector('tbody'), i = th.cellIndex, num = th.dataset.type === 'num';
+    var asc = !th.classList.contains('asc');
+    th.parentNode.querySelectorAll('th').forEach(function(h){ h.classList.remove('asc', 'desc'); });
+    th.classList.add(asc ? 'asc' : 'desc');
+    var rows = Array.prototype.slice.call(tbody.rows);
+    rows.sort(function(a, b){
+      var x = a.cells[i].dataset.sort, y = b.cells[i].dataset.sort;
+      var c = num ? (parseFloat(x) - parseFloat(y)) : x.localeCompare(y, undefined, {sensitivity: 'base'});
+      return asc ? c : -c;
+    });
+    rows.forEach(function(r){ tbody.appendChild(r); });
+  });
+});
+"""
+
+
+def table(table_id: str, headers: list[tuple[str, Optional[str]]], rows: list[tuple[list[tuple[str, Any]], str]],
+          empty: str) -> str:
+    """A searchable table whose columns sort when their header is clicked. `headers` are (title, "text" | "num"
+    | None for not sortable); each row is ([(cell html, sort value), ...], css class). Cell html must already be
+    escaped; sort values are escaped here."""
+    head = "".join(f'<th data-type="{kind}">{e(title)}</th>' if kind else f"<th>{e(title)}</th>" for title, kind in headers)
+    body = []
+    for cells, css in rows:
+        search = " ".join(html.unescape(re.sub(r"<[^>]+>", "", h)) for (h, _), (_, kind) in zip(cells, headers) if kind).lower()
+        tds = "".join(f'<td data-sort="{e(str(v))}">{h}</td>' for h, v in cells)
+        body.append(f'<tr class="{css}" data-search="{e(search)}">{tds}</tr>')
+    if not body:
+        body.append(f'<tr><td colspan="{len(headers)}" class="muted">{e(empty)}</td></tr>')
+    return (f'<input class="search" data-table="{table_id}" type="search" placeholder="Search…" aria-label="Search">'
+            f'<table class="sortable" id="{table_id}"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>')
 
 
 def page(title: str, body: str, session: Optional[dict] = None, secret: str = "") -> web.Response:
@@ -170,7 +219,7 @@ def page(title: str, body: str, session: Optional[dict] = None, secret: str = ""
                 '<button class="plain">Log out</button></form></span>')
     text = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><title>{e(title)}</title><style>{CSS}</style></head>'
-            f'<body><header>{top}</header><main>{body}</main></body></html>')
+            f'<body><header>{top}</header><main>{body}</main><script>{JS}</script></body></html>')
     return web.Response(text=text, content_type="text/html", headers={
         "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin",
         "Cache-Control": "no-store",
@@ -179,6 +228,10 @@ def page(title: str, body: str, session: Optional[dict] = None, secret: str = ""
 
 def md_to_text(text: str) -> str:
     return text.replace("**", "")
+
+
+def member_sort(member) -> str:
+    return "" if member is None else f"{member.display_name} {member}"
 
 
 def member_label(member) -> str:
@@ -345,10 +398,16 @@ class WebApp:
         if session is None:
             return self._login_page()
         row, server, _ = await self.require_guild(request, session)
-        parts = [f"<h1>{e(guild_display(row))}</h1>", self.players_table(server, await self.bot.db.list_members(row["id"]),
-                                                                          await self.bot.db.list_alts(row["id"]))]
+        members = await self.bot.db.list_members(row["id"])
+        alts = await self.bot.db.list_alts(row["id"])
+        parts = [f"<h1>{e(guild_display(row))}</h1>"]
+        msg = request.query.get("msg", "")
+        if msg:
+            parts.append(f'<div class="box">{e(msg)}</div>')
         if row["checker"] == "wowforever":
-            parts.append(await self.wow_section(row, server, session, request.query.get("msg", "")))
+            parts.append(await self.wow_section(row, server, session, members, alts))
+        else:
+            parts.append(self.players_table(server, members, alts))
         return self._page(row["name"], "".join(parts), session)
 
     def players_table(self, server, members, alts) -> str:
@@ -357,65 +416,100 @@ class WebApp:
             by_user.setdefault(a["user_id"], []).append(a["ingame_name"])
         rows = []
         for m in members:
-            alt_names = ", ".join(e(n) for n in sorted(by_user.get(m["user_id"], []), key=str.casefold)) or '<span class="muted">none</span>'
-            rows.append(f"<tr><td>{member_label(server.get_member(m['user_id']))}</td><td>{e(m['ingame_name'])}</td>"
-                        f"<td>{alt_names}</td><td>{e((m['added_at'] or '')[:10])}</td></tr>")
-        body = "".join(rows) or '<tr><td colspan="4" class="muted">Nobody registered yet.</td></tr>'
-        return (f"<h2>Registered players ({len(members)})</h2><table><tr><th>Discord</th><th>In-game name</th>"
-                f"<th>Alts</th><th>Added</th></tr>{body}</table>")
+            member = server.get_member(m["user_id"])
+            alt_list = sorted(by_user.get(m["user_id"], []), key=str.casefold)
+            rows.append(([
+                (member_label(member), member_sort(member)),
+                (e(m["ingame_name"]), m["ingame_name"]),
+                (", ".join(e(n) for n in alt_list) or '<span class="muted">none</span>', ", ".join(alt_list)),
+                (e((m["added_at"] or "")[:10]), (m["added_at"] or "")[:10]),
+            ], ""))
+        return (f"<h2>Registered players ({len(members)})</h2>"
+                + table("players", [("Discord", "text"), ("In-game name", "text"), ("Alts", "text"), ("Added", "text")],
+                        rows, "Nobody registered yet."))
 
-    async def wow_section(self, row, server, session, msg: str) -> str:
+    async def wow_section(self, row, server, session, members, alts) -> str:
         csrf = csrf_token(self.config.secret, session)
         week = week_start(datetime.datetime.now(datetime.timezone.utc)).date().isoformat()
-        parts = []
-        if msg:
-            parts.append(f'<div class="box">{e(msg)}</div>')
-        parts.append(
-            '<h2>Saturday update</h2><div class="box"><form method="post" enctype="multipart/form-data" '
-            f'action="/guild/{row["id"]}/upload"><input type="hidden" name="csrf" value="{csrf}">'
-            '<p>Upload the <b>Roster</b> CSV exported by GuildOS. You\'ll see a preview first; nothing changes until '
-            'you press Apply. Run it after 12:00 PM Pacific on Saturday.</p>'
-            '<input type="file" name="roster" accept=".csv,text/csv" required> <button>Preview</button></form>'
+        parts = [
+            '<h2>Saturday update</h2><div class="box">'
+            "<p>Same as <code>/ladder update</code>: you'll see a preview first, and nothing changes until you press "
+            "Apply. Run it after 12:00 PM Pacific on Saturday.</p>"
+            f'<form method="post" enctype="multipart/form-data" action="/guild/{row["id"]}/upload">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            '<input type="file" name="roster" accept=".csv,text/csv" required> '
+            "<button>Upload GuildOS Roster CSV and preview</button></form>"
+            f'<form method="post" action="/guild/{row["id"]}/upload" style="margin-top:8px">'
+            f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="reuse" value="1">'
+            '<button class="plain">Preview without a new CSV (reuse the last import)</button></form>'
             f'<p class="muted">Current promotion week started {e(week)}.</p></div>'
-        )
+        ]
         if not row["ingame_link"]:
             parts.append('<p class="muted">Not linked to the in-game guild yet (<code>/guild link</code>).</p>')
+            parts.append(self.players_table(server, members, alts))
             return "".join(parts)
         try:
             data = await LadderData.load(self.bot, row)
         except BotError as exc:
             parts.append(f'<p class="muted">In-game roster unavailable: {e(str(exc))}</p>')
+            parts.append(self.players_table(server, members, alts))
             return "".join(parts)
-        entries = sorted(data.roster.entries, key=lambda x: (-data.rank_of(x), x.name.casefold()))
-        rows = []
-        for entry in entries:
+
+        main_of = {m["user_id"]: m["ingame_name"] for m in members}
+        rows, seen = [], set()
+        for entry in data.roster.entries:
             key = entry_key(entry)
+            seen.add(normalize_name(entry.name))
             r = data.ladder.get(key)
             since = r["inactive_since"] if r is not None else None
             owner = owner_of(data.owners, entry)
-            if owner is None:
-                who = '<span class="muted">unlinked</span>'
-            else:
-                who = ("alt of " if owner[1] else "") + member_label(server.get_member(owner[0]))
-            status = f"Inactive since {e(since[:10])}" if since else "Active"
-            label, cls = ("Mark active", "plain") if since else ("Mark inactive", "warn")
             rank = data.rank_of(entry)
+            label, cls = ("Mark active", "plain") if since else ("Mark inactive", "warn")
             button = (f'<form class="inline" method="post" action="/guild/{row["id"]}/inactive">'
                       f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="key" value="{e(key)}">'
                       f'<button class="{cls}">{label}</button></form>')
-            rows.append(f'<tr class="{"inactive" if since else ""}"><td>{e(entry.name)}</td>'
-                        f'<td>{entry.level if entry.level is not None else "?"}</td><td>{e(rank_name(rank))}</td>'
-                        f'<td>{who}</td><td>{status}</td><td>{button}</td></tr>')
+            status = f"Inactive since {since[:10]}" if since else "Active"
+            rows.append(self._character_row(server, entry.name, owner, main_of, entry.level, rank, status, button,
+                                            "inactive" if since else ""))
+        # Registered characters Battle.net doesn't list (under level 10, not logged out yet, or left in game).
+        for registered, is_alt in [(m, False) for m in members] + [(a, True) for a in alts]:
+            name = registered["ingame_name"]
+            if normalize_name(name) in seen or "-".join(normalize_name(name).split()) in {entry_key(x) for x in data.roster.entries}:
+                continue
+            rows.append(self._character_row(server, name, (registered["user_id"], is_alt), main_of, None, None,
+                                            "Not on the in-game roster", "", "missing"))
         parts.append(
-            f"<h2>In-game roster ({len(entries)})</h2>"
-            '<p class="muted">From Battle.net (level 10+, after logging out). A character marked inactive counts as '
-            "last seen 7 days before the mark: it can't be promoted, and once that reaches 30+ days it drops back at "
-            "the Saturday update (never below what its level and time in the guild earn). It stays marked until you "
-            "press Mark active.</p>"
-            "<table><tr><th>Character</th><th>Level</th><th>Rank</th><th>Discord</th><th>Status</th><th></th></tr>"
-            + "".join(rows) + "</table>"
+            f"<h2>Roster ({len(rows)})</h2>"
+            '<p class="muted">Every character on the Battle.net roster (level 10+, after logging out) and every '
+            "character registered with the bot. A character marked inactive counts as last seen 7 days before the "
+            "mark: it can't be promoted, and once that reaches 30+ days it drops one rank per Saturday update "
+            "(never below what its level and time in the guild earn). It stays marked until you press Mark active.</p>"
+            + table("roster", [("Character", "text"), ("Main / alt", "text"), ("Discord", "text"), ("Level", "num"),
+                               ("Rank", "num"), ("Status", "text"), ("", None)], rows, "No characters.")
         )
         return "".join(parts)
+
+    def _character_row(self, server, name, owner, main_of, level, rank, status, button, css):
+        if owner is None:
+            kind, kind_sort = '<span class="muted">unlinked</span>', "unlinked"
+            who, who_sort = '<span class="muted">unlinked</span>', ""
+        else:
+            member = server.get_member(owner[0])
+            who, who_sort = member_label(member), member_sort(member)
+            if owner[1]:
+                main = main_of.get(owner[0], "?")
+                kind, kind_sort = f"Alt of {e(main)}", f"alt {main}"
+            else:
+                kind, kind_sort = "Main", "main"
+        return ([
+            (e(name), name),
+            (kind, kind_sort),
+            (who, who_sort),
+            ("?" if level is None else str(level), -1 if level is None else level),
+            ("—" if rank is None else e(rank_name(rank)), 0 if rank is None else rank),
+            (e(status), status),
+            (button, ""),
+        ], css)
 
     # ---- actions ----
     async def toggle_inactive(self, request: web.Request) -> web.StreamResponse:
@@ -456,10 +550,11 @@ class WebApp:
             return self._page("Upload", "<h1>Upload</h1><p>The guild needs a welcome channel and an officer channel "
                                         "(<code>/guild channels</code>).</p>" + back, session)
         upload = form.get("roster")
-        if not isinstance(upload, web.FileField):
+        reuse = form.get("reuse") == "1"
+        if not reuse and not isinstance(upload, web.FileField):
             return self._page("Upload", "<h1>Upload</h1><p>Choose the Roster CSV first.</p>" + back, session)
         try:
-            rows = parse_roster(upload.file.read(MAX_BYTES + 1))
+            rows = None if reuse else parse_roster(upload.file.read(MAX_BYTES + 1))
             plan = await self.ladder.build_plan(row, rows, datetime.datetime.now(datetime.timezone.utc))
         except ImportError_ as exc:
             return self._page("Upload", f"<h1>Upload</h1><p>{e(md_to_text(str(exc)))}</p>" + back, session)

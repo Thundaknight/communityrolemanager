@@ -179,6 +179,8 @@ class Plan:
     csv_rows: int = 0
     not_on_roster: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    reused: bool = False                                  # no new CSV: the stored GuildOS values were used
+    reused_from: Optional[str] = None                     # date of the import that was reused
 
     def of(self, kind: str) -> list[Change]:
         return [c for c in self.changes if c.kind == kind]
@@ -396,24 +398,30 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
 
     # ---- /ladder update ----
     @app_commands.command(name="update", description="Saturday update: import GuildOS and preview this week's promotions")
-    @app_commands.describe(roster="The Roster CSV exported by GuildOS", guild="Only needed if there is more than one WoW: Forever guild")
+    @app_commands.describe(
+        roster="The Roster CSV exported by GuildOS. Leave empty to reuse the last import",
+        guild="Only needed if there is more than one WoW: Forever guild",
+    )
     @app_commands.autocomplete(guild=guild_autocomplete)
-    async def update(self, interaction: discord.Interaction, roster: discord.Attachment, guild: Optional[str] = None):
+    async def update(self, interaction: discord.Interaction, roster: Optional[discord.Attachment] = None,
+                     guild: Optional[str] = None):
         row = await self.pick_guild(interaction, guild)
         if row["welcome_channel_id"] is None or row["officer_channel_id"] is None:
             raise BotError(
                 f"**{row['name']}** needs a welcome channel (promotion post) and an officer channel (summary). "
                 "Set them with `/guild channels`."
             )
-        if roster.size > MAX_BYTES:
+        if roster is not None and roster.size > MAX_BYTES:
             raise BotError("That file is too big for a GuildOS roster export.")
         await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            rows = parse_roster(await roster.read())
-        except ImportError_ as exc:
-            raise BotError(str(exc))
-        except discord.HTTPException:
-            raise BotError("Couldn't download that file from Discord. Try again.")
+        rows = None
+        if roster is not None:
+            try:
+                rows = parse_roster(await roster.read())
+            except ImportError_ as exc:
+                raise BotError(str(exc))
+            except discord.HTTPException:
+                raise BotError("Couldn't download that file from Discord. Try again.")
         plan = await self.build_plan(row, rows, utcnow())
         embed, text = preview(row, plan)
         await interaction.followup.send(
@@ -421,10 +429,17 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
             view=ApplyView(self, row, plan, interaction.user.id), ephemeral=True,
         )
 
-    async def build_plan(self, row, csv_rows: dict[str, GuildOSRow], now: datetime.datetime) -> Plan:
+    async def build_plan(self, row, csv_rows: Optional[dict[str, GuildOSRow]], now: datetime.datetime) -> Plan:
+        """This week's changes. `csv_rows` None means no new GuildOS file: the values of the last import are
+        reused (and kept, with their import date)."""
         data = await LadderData.load(self.bot, row, max_age=0)
         today = local_today(now)
-        plan = Plan(row["id"], row["ingame_link"], now, csv_rows=len(csv_rows))
+        reuse = csv_rows is None
+        csv_rows = csv_rows or {}
+        plan = Plan(row["id"], row["ingame_link"], now, csv_rows=len(csv_rows), reused=reuse)
+        if reuse:
+            dates = [r["imported_at"] for r in data.ladder.values() if r["imported_at"]]
+            plan.reused_from = max(dates)[:10] if dates else None
         if data.index is None:
             plan.warnings.append(
                 "Time in the guild isn't tracked for this guild (turn on `/guild dailycheck` and set an officer channel), "
@@ -453,6 +468,14 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
             owner = owner_of(data.owners, entry)
             if owner is not None:
                 plan.owners[key] = owner
+            if reuse:
+                plan.imports.append({
+                    "key": key, "name": entry.name, "class_name": None, "joined": joined,
+                    "attendance": r["attendance"] if r is not None else None,
+                    "last_seen": r["last_seen"] if r is not None else None,
+                    "imported_at": r["imported_at"] if r is not None else None,
+                })
+                continue
             g = csv_rows.get(normalize_name(entry.name))
             plan.matched += g is not None
             plan.imports.append({
@@ -472,7 +495,7 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
         for entry in data.roster.entries:
             key = entry_key(entry)
             r = data.ladder.get(key)
-            facts = data.facts(entry, today, csv_rows.get(normalize_name(entry.name)), use_stored=False,
+            facts = data.facts(entry, today, csv_rows.get(normalize_name(entry.name)), use_stored=reuse,
                                professions=professions.get(key))
             change, st = decide(key, entry.name, current[key], facts, now,
                                 r["promoted_at"] if r is not None else None, r["skip_week"] if r is not None else None,
@@ -620,12 +643,13 @@ def preview(row, plan: Plan) -> tuple[discord.Embed, str]:
                         value=", ".join(esc(c.name) for c in plan.of(RESET))[:1024], inline=False)
     if plan.held:
         embed.add_field(name=f"⏸️ Qualify but held this week ({len(plan.held)})", value="See the attached file.", inline=False)
-    embed.add_field(
-        name="📄 GuildOS import",
-        value=f"{plan.matched} of {len(plan.imports)} roster characters found in the CSV ({plan.csv_rows} rows). "
-              f"{len(plan.not_on_roster)} CSV name(s) aren't on the Battle.net roster (under level 10 or not logged out yet).",
-        inline=False,
-    )
+    if plan.reused:
+        value = (f"No new CSV: using the GuildOS import of {plan.reused_from}." if plan.reused_from
+                 else "No new CSV and no earlier import: attendance and last seen are unknown for everyone.")
+    else:
+        value = (f"{plan.matched} of {len(plan.imports)} roster characters found in the CSV ({plan.csv_rows} rows). "
+                 f"{len(plan.not_on_roster)} CSV name(s) aren't on the Battle.net roster (under level 10 or not logged out yet).")
+    embed.add_field(name="📄 GuildOS import", value=value, inline=False)
     if plan.warnings:
         embed.add_field(name="Needs attention", value="\n".join(f"- {w}" for w in plan.warnings)[:1024], inline=False)
 
