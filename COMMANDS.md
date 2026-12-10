@@ -3,7 +3,7 @@
 Every slash command and button the bot has. This file is the single command reference: update it
 whenever a command is added, removed, renamed, or its options, permissions or behaviour change.
 
-_Last updated: 2026-12-08_
+_Last updated: 2026-12-09_
 
 **Who** column: see [Permissions](BOT_GUIDE.md#permissions) in the bot guide for what Admin,
 Officer and Officer+ mean.
@@ -116,6 +116,11 @@ export. See [Rank ladder](BOT_GUIDE.md#rank-ladder-wow-forever) in the guide for
 | `/ladder lead character [remove] [guild]` | Admin, Officer+ of that guild | Records one event the character led (Frostsage needs 5). `remove` Yes takes one away. Private reply. |
 | `/rank [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Rank card: current rank and since when, whether they're eligible for the next promotion (and what's missing if not), level, class, time in the guild, Discord link, raid attendance, max-rank professions, events led, Hall of Fewest Deaths place, last 3 rank changes and the player's other characters. `member` shows their main; `ingame_name` any character on the in-game roster; neither shows you. Public card, private errors; same channel limit as `/player stats`. |
 | `/progress [member] [ingame_name]` | Anyone registered in a WoW: Forever guild | Checklist for the next rank with numbers (✅ met, ☐ not yet, ❔ unknown), e.g. `Level 37/40`, `9/14 days in the guild`, plus the "online in the last 7 days" check. Same options and channel limit as `/rank`. |
+
+### Officer web page (not a command)
+
+Bot admins and server administrators can also run the Saturday update (GuildOS upload, preview, Apply) and
+mark WoW: Forever characters inactive on the [officer web page](BOT_GUIDE.md#officer-web-page).
 
 ### Buttons (not slash commands)
 

@@ -1,0 +1,179 @@
+"""The officer web page: signed cookies, Discord login, access, guild pages, inactive toggle, upload and apply.
+Discord's OAuth endpoints and Battle.net are faked; the page runs on aiohttp's test server."""
+import datetime
+import re
+import time
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from bot import web
+from bot.ladder import GLACIAL_ADEPT, PROMOTE, SNOWCALLER
+from bot.web import WebApp, WebConfig, csrf_token, sign, unsign
+
+from .test_ladder import SAT, bnet, csv_rows, world  # noqa: F401  (bnet is an autouse fixture)
+from .test_phase1 import SERVER, run
+from .test_phase2 import WELCOME
+
+SECRET = "s" * 40
+CSV = b"Name,Class,Attendance%,LastSeen\nAnn Climber,PRIEST,10,\nBob Lowbie,MAGE,0,\n"
+
+
+def test_signed_values():
+    token = sign(SECRET, {"uid": 5, "exp": time.time() + 60})
+    assert unsign(SECRET, token)["uid"] == 5
+    body, mac = token.split(".")
+    assert unsign(SECRET, body + "." + mac[:-2] + "AA") is None          # tampered
+    assert unsign("x" * 40, token) is None                               # other secret
+    assert unsign(SECRET, sign(SECRET, {"uid": 5, "exp": time.time() - 1})) is None   # expired
+    assert unsign(SECRET, None) is None and unsign(SECRET, "junk") is None
+
+
+def test_config_from_env(monkeypatch):
+    for n in web.ENV_NAMES + ("WEB_PORT",):
+        monkeypatch.delenv(n, raising=False)
+    assert WebConfig.from_env() is None
+    monkeypatch.setenv("WEB_BASE_URL", "https://frostgate.example/")
+    assert WebConfig.from_env() is None                                  # the rest missing
+    monkeypatch.setenv("DISCORD_CLIENT_ID", "123")
+    monkeypatch.setenv("DISCORD_CLIENT_SECRET", "abc")
+    monkeypatch.setenv("WEB_SESSION_SECRET", "short")
+    assert WebConfig.from_env() is None                                  # secret too short
+    monkeypatch.setenv("WEB_SESSION_SECRET", SECRET)
+    cfg = WebConfig.from_env()
+    assert cfg.redirect_uri == "https://frostgate.example/callback" and cfg.secure and cfg.port == 8094
+
+
+async def client_for(env, cog, user=None):
+    env.bot.guilds = [env.guild]
+    env.guild.name = "Arctic Academy"
+    app = WebApp(env.bot, WebConfig("http://test", "1", "x", SECRET), ladder=cog)
+
+    async def fake_exchange(code):
+        return {"id": str(user), "username": f"name{user}"} if user is not None and code == "good" else None
+
+    app.exchange_code = fake_exchange
+    client = TestClient(TestServer(app.app))
+    await client.start_server()
+    return app, client
+
+
+async def log_in(client):
+    r = await client.get("/login", allow_redirects=False)
+    assert r.status == 302 and "discord.com/oauth2/authorize" in r.headers["Location"]
+    state = re.search(r"state=([^&]+)", r.headers["Location"])[1]
+    r = await client.get(f"/callback?code=good&state={state}", allow_redirects=False)
+    assert r.status == 302
+    cookie = next(c for c in client.session.cookie_jar if c.key == web.SESSION_COOKIE)
+    return unsign(SECRET, cookie.value)
+
+
+def test_login_and_access(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        # Not logged in: login page everywhere.
+        app, client = await client_for(env, cog, user=ann.id)
+        assert "Log in with Discord" in await (await client.get("/")).text()
+        assert "Log in with Discord" in await (await client.get(f"/guild/{row['id']}")).text()
+        # Wrong state: refused.
+        await client.get("/login", allow_redirects=False)
+        assert "Login failed" in await (await client.get("/callback?code=good&state=nope")).text()
+        # Ann is an ordinary member: no access.
+        await log_in(client)
+        assert "No access" in await (await client.get("/")).text()
+        assert (await client.get(f"/guild/{row['id']}")).status == 403
+        # As bot admin (the /config adminrole role) she gets in.
+        await env.db.set_setting(SERVER, "admin_role_id", 77)
+        await ann.add_roles(env.guild.role(77))
+        text = await (await client.get("/")).text()
+        assert "Wardens" in text and f'/guild/{row["id"]}' in text
+        await client.close()
+
+        # An admin logs in; a guild of another server stays hidden.
+        app, client = await client_for(env, cog, user=env.admin.id)
+        await log_in(client)
+        other = await env.db.add_guild(999, row["game_id"], "Elsewhere", 1, 2)
+        assert (await client.get(f"/guild/{other}")).status == 403
+        assert (await client.get("/guild/nope")).status == 404
+        await client.close()
+    run(go())
+
+
+def test_guild_page_inactive_toggle_and_csrf(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        app, client = await client_for(env, cog, user=env.admin.id)
+        session = await log_in(client)
+        text = await (await client.get(f"/guild/{row['id']}")).text()
+        assert "Nick70" in text and "Ann Climber" in text and "Cy Alt" in text      # Discord, main, alt
+        assert "Bob Lowbie" in text and "unlinked" in text and "Mark inactive" in text
+        # No CSRF token: refused.
+        r = await client.post(f"/guild/{row['id']}/inactive", data={"key": "bob-lowbie"})
+        assert r.status == 403
+        csrf = csrf_token(SECRET, session)
+        r = await client.post(f"/guild/{row['id']}/inactive", data={"key": "bob-lowbie", "csrf": csrf})
+        assert "Bob Lowbie is marked inactive." in await r.text()
+        assert (await env.db.get_ladder(row["id"], "bob-lowbie"))["inactive_since"]
+        r = await client.post(f"/guild/{row['id']}/inactive", data={"key": "bob-lowbie", "csrf": csrf})
+        assert "Bob Lowbie is active again." in await r.text()
+        assert (await env.db.get_ladder(row["id"], "bob-lowbie"))["inactive_since"] is None
+        await client.close()
+    run(go())
+
+
+def test_upload_preview_and_apply(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        app, client = await client_for(env, cog, user=env.admin.id)
+        session = await log_in(client)
+        csrf = csrf_token(SECRET, session)
+        r = await client.post(f"/guild/{row['id']}/upload", data={"csrf": csrf, "roster": "not a file"})
+        assert "Choose the Roster CSV" in await r.text()
+        import aiohttp
+        form = aiohttp.FormData()
+        form.add_field("csrf", csrf)
+        form.add_field("roster", CSV, filename="Roster.csv", content_type="text/csv")
+        text = await (await client.post(f"/guild/{row['id']}/upload", data=form)).text()
+        assert "Saturday update preview" in text and "Ann Climber: Frostling -&gt; Pupil" in text
+        token = re.search(r'name="token" value="([^"]+)"', text)[1]
+        text = await (await client.post(f"/guild/{row['id']}/apply", data={"csrf": csrf, "token": token})).text()
+        assert "Applied: 2 promotion(s)" in text
+        assert (await env.db.get_ladder(row["id"], "ann-climber"))["rank"] == 2
+        assert env.guild.channel(WELCOME).sent            # the promotion post went out
+        # The same preview can't be applied twice.
+        text = await (await client.post(f"/guild/{row['id']}/apply", data={"csrf": csrf, "token": token})).text()
+        assert "Preview expired" in text
+        await client.close()
+    run(go())
+
+
+def test_inactive_mark_blocks_promotion_then_drops_after_30_days(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        await env.db.set_ladder_rank(row["id"], "ann-climber", "Ann Climber", GLACIAL_ADEPT, "set", 1)
+        # Marked 2 days before the update: counts as last seen 9 days ago, so no promotion and no drop yet.
+        await env.db.set_ladder_inactive(row["id"], "bob-lowbie", "Bob Lowbie", (SAT - datetime.timedelta(days=2)).isoformat())
+        bnet.chars["bob-lowbie"]["level"] = 25
+        await env.db.set_ladder_inactive(row["id"], "ann-climber", "Ann Climber", (SAT - datetime.timedelta(days=2)).isoformat())
+        plan = await cog.build_plan(row, csv_rows(), SAT)
+        assert not [c for c in plan.changes if c.key in ("bob-lowbie", "ann-climber")]
+        assert any(h.startswith("Bob Lowbie: qualifies for Pupil") for h in plan.held)
+        # Marked 24 days ago: counts as 31 days inactive, so Ann drops to Snowcaller (silent).
+        await env.db.set_ladder_inactive(row["id"], "ann-climber", "Ann Climber", (SAT - datetime.timedelta(days=24)).isoformat())
+        plan = await cog.build_plan(row, csv_rows(), SAT)
+        drop = next(c for c in plan.changes if c.key == "ann-climber")
+        assert (drop.kind, drop.new) == ("demote", SNOWCALLER) and drop.note.startswith("marked inactive")
+        assert not any(c.kind == PROMOTE and c.key == "bob-lowbie" for c in plan.changes)
+    run(go())
+
+
+def test_discord_administrators_get_in():
+    async def go():
+        from types import SimpleNamespace
+        from .test_phase1 import Env
+        env = await Env().start()
+        perms = lambda admin: SimpleNamespace(administrator=admin, manage_guild=False)  # noqa: E731
+        admin = SimpleNamespace(guild=env.guild, roles=[], guild_permissions=perms(True))
+        plain = SimpleNamespace(guild=env.guild, roles=[], guild_permissions=perms(False))
+        assert await web.can_use_web(env.bot, admin) and not await web.can_use_web(env.bot, plain)
+        assert not await web.can_use_web(env.bot, None)
+    run(go())

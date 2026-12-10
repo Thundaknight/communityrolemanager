@@ -99,7 +99,8 @@ Key facts:
 
 - **Data:** one SQLite file, `/data/bot.db` inside the container =
   `/mnt/user/appdata/arctic-role-bot/bot.db` on Unraid. Back that file up.
-- **Network:** outbound only. No ports need opening or publishing.
+- **Network:** outbound only, except the optional officer web page, published on port 8094
+  (`docker-compose.yml`) for Nginx Proxy Manager. Nothing else needs opening.
 - **Comlink (SWGOH):** built into the image and only started when `ENABLE_COMLINK=true`. It is
   reachable only from inside the container. x64 only (Unraid is x64).
 - **Browserless (optional):** a separate container you already run on Unraid; the bot uses it
@@ -205,6 +206,10 @@ Set in `.env`. Only `DISCORD_TOKEN` is required.
 | `EVENT_TIMEZONE` | `America/Vancouver` | Time zone for the end times typed into `/event create` and `/event edit` (any IANA name, e.g. `America/Toronto`). The rules come from the `tzdata` package, updated on every rebuild. |
 | `CREATURE_KILLS_STAT` | `Creatures killed` | Name of the Battle.net statistic `/event` reads for creatures killed. `/event` also reads `QUESTS_STAT` and `HONORABLE_KILLS_STAT`. Only change it if Blizzard calls it something else. |
 | `EVE_CONTACT` | empty | Email or Discord name CCP asks apps to send. Optional. |
+| `WEB_BASE_URL` | empty | Public address of the [officer web page](#officer-web-page), no trailing slash, e.g. `https://frostgate.stormburst.ca`. |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | empty | The application's OAuth2 client ID and secret (developer portal → OAuth2), for the web page's Discord login. |
+| `WEB_SESSION_SECRET` | empty | 32+ random characters that sign the web page's login cookies. |
+| `WEB_PORT` | `8094` | Port the web page listens on inside the container; keep the `ports:` line in `docker-compose.yml` in step. |
 
 ---
 
@@ -418,6 +423,7 @@ official rank list. Commands: see [`COMMANDS.md`](COMMANDS.md#rank-ladder-ladder
   Pupil to Snowcaller it still meets: level and time in the guild don't go down, so in practice only Glacial
   Adept, Frostkeeper and Frostsage drop, to Snowcaller. Appointed ranks are never dropped, and nobody is
   dropped while their level or time in the guild is unknown. Rejoining is the only way back to Frostling.
+  Officers can also mark a character inactive on the [web page](#officer-web-page).
 - **Where the numbers come from:** level and roster membership from Battle.net (live); professions from
   Battle.net for characters going for Glacial Adept and above (a max-rank profession is skill 300); time in
   the guild from the daily check's roster snapshots, counted from 2026-12-05 at the earliest; raid
@@ -433,6 +439,40 @@ official rank list. Commands: see [`COMMANDS.md`](COMMANDS.md#rank-ladder-ladder
 - **Leaving:** a character's history is kept. If it rejoins later (its time in the guild restarts), the
   next update puts it back at Frostling (appointed ranks are kept); the preview lists these.
 - `/rank` and `/progress` work any time and use the live roster, professions and the last import.
+
+### Officer web page
+
+An optional web page at `WEB_BASE_URL` (e.g. `https://frostgate.stormburst.ca`), served by the bot itself on
+port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` and
+`WEB_SESSION_SECRET` are all set.
+
+- **Login:** "Log in with Discord" (Discord only tells the bot who you are; scope `identify`). Bot admins
+  (Manage Server or the `/config adminrole` role) and members with the **Administrator** permission get in;
+  everyone else sees "No access". It is checked on every page load, so losing the role locks you out at
+  once. Logins last 7 days; "Log out" ends one.
+- **Guilds:** every guild of each server you can manage, with each registered player's Discord name,
+  in-game name and alts.
+- **WoW: Forever guilds** also show:
+  - **Saturday update:** upload the GuildOS Roster CSV for the same preview as `/ladder update`; **Apply**
+    does exactly what the command does (promotion post, officer summary, roles). A preview expires after
+    15 minutes.
+  - **In-game roster:** every Battle.net character with level, rank, Discord link (or "unlinked") and a
+    **Mark inactive / Mark active** button. A marked character counts as last seen 7 days before the mark
+    (it overrides GuildOS's `LastSeen`): it can't be promoted, and once that reaches 30+ days it drops
+    back at the Saturday update, shown in the preview first (never below what its level and time in the
+    guild earn). It stays marked until Mark active is pressed. Every toggle goes to the audit log.
+
+**Setup**
+1. Discord developer portal → your application → **OAuth2**: copy the **Client ID** and **Client Secret**
+   into `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET`, and add the redirect `<WEB_BASE_URL>/callback`
+   (e.g. `https://frostgate.stormburst.ca/callback`). If the address changes, update both `WEB_BASE_URL`
+   and the redirect.
+2. `WEB_SESSION_SECRET`: at least 32 random characters, e.g.
+   `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Changing it logs everyone out.
+3. Nginx Proxy Manager: proxy host `frostgate.stormburst.ca` → `http://192.168.10.35:8094`, with an SSL
+   certificate and **Force SSL** on.
+4. Rebuild the container (`docker compose up -d --build`). The log says "Officer web page listening on
+   port 8094" when it is running, or which value is missing.
 
 ---
 
@@ -508,6 +548,17 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and
   encounter endpoints Battle.net returns for a character, to plan a dungeon-run check.
+
+### 2026-12-09 (officer web page)
+- New [officer web page](#officer-web-page) with Discord login for bot admins and server administrators:
+  every guild's registered players (Discord name, in-game name, alts); for WoW: Forever guilds the GuildOS
+  Roster upload (preview and Apply, same as `/ladder update`) and a Mark inactive / Mark active button per
+  character. A marked character counts as last seen 7 days before the mark, can't be promoted, and drops
+  back at the Saturday update once that reaches 30+ days.
+- Setup: new `.env` values `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `WEB_SESSION_SECRET`
+  (and optional `WEB_PORT`, default 8094); add the OAuth2 redirect `<WEB_BASE_URL>/callback` in the developer
+  portal; `docker-compose.yml` now publishes port 8094; point Nginx Proxy Manager at it. Database upgrade to
+  version 16 (runs automatically). Rebuild the container.
 
 ### 2026-12-09 (`/rank` class)
 - `/rank` reads the character's class live from Battle.net (as `/player stats` does) instead of only from the

@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -321,10 +321,14 @@ CREATE TABLE ladder_history (
 CREATE INDEX idx_ladder_history ON ladder_history (guild_id, char_key, id);
 """
 
+# v16: the officer web page. `ladder.inactive_since` is set while an officer has marked the character
+# inactive there (UTC time).
+_SCHEMA_V16 = "ALTER TABLE ladder ADD COLUMN inactive_since TEXT;"
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16,
 }
 
 # Columns /guild commands are allowed to change.
@@ -740,6 +744,14 @@ class Database:
         await self._ensure_ladder(guild_id, char_key, ingame_name)
         await self.conn.execute(
             "UPDATE ladder SET skip_week = ? WHERE guild_id = ? AND char_key = ?", (at, guild_id, char_key)
+        )
+        await self.conn.commit()
+
+    async def set_ladder_inactive(self, guild_id: int, char_key: str, ingame_name: str, at: Optional[str]) -> None:
+        """Mark a character inactive from now (`at`, UTC) or clear the mark (None)."""
+        await self._ensure_ladder(guild_id, char_key, ingame_name)
+        await self.conn.execute(
+            "UPDATE ladder SET inactive_since = ? WHERE guild_id = ? AND char_key = ?", (at, guild_id, char_key)
         )
         await self.conn.commit()
 

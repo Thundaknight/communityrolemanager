@@ -220,6 +220,14 @@ from the server; `--raw` prints what CCP sent:
 docker exec arctic-role-bot python -m bot.checkers.eve "Exact Corporation Name" "Character Name" --raw
 ```
 
+## Officer web page (optional)
+
+Bot admins and server administrators can log in with Discord at `WEB_BASE_URL` to see every guild's players
+(Discord name, in-game name, alts) and, for WoW: Forever, upload the GuildOS Roster for the Saturday update
+and mark characters inactive. Set `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` and
+`WEB_SESSION_SECRET` in `.env`, add `<WEB_BASE_URL>/callback` as an OAuth2 redirect, and proxy port 8094.
+See [Officer web page](BOT_GUIDE.md#officer-web-page) in the guide.
+
 ## Commands
 
 | Command | Who | What it does |

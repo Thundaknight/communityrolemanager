@@ -67,6 +67,7 @@ class Facts:
     professions: Optional[list[tuple[str, Optional[int], Optional[int]]]] = None   # None = couldn't be read
     events_led: int = 0
     last_seen: Optional[datetime.date] = None
+    marked_inactive: bool = False           # an officer marked it inactive; last_seen is then derived from that
 
     @property
     def maxed(self) -> Optional[list[str]]:
@@ -149,11 +150,24 @@ def activity_check(f: Facts, today: datetime.date) -> Check:
     if f.last_seen is None:
         return Check(None, "Online in the last 7 days (no last-seen date from GuildOS; not checked)")
     days = (today - f.last_seen).days
+    if f.marked_inactive:
+        return Check(False, f"Online in the last {ACTIVE_DAYS} days (marked inactive by an officer; counted as last seen {f.last_seen.isoformat()})")
     return Check(days <= ACTIVE_DAYS, f"Online in the last {ACTIVE_DAYS} days (last seen {f.last_seen.isoformat()})")
 
 
 def meets(rank: int, f: Facts) -> bool:
     return all(c.met is True for c in requirements(rank, f))
+
+
+MARKED_INACTIVE_DAYS = 7      # a character marked inactive counts as last seen this many days before the mark
+
+
+def marked_last_seen(inactive_since: Optional[str]) -> Optional[datetime.date]:
+    """The last-seen date an officer's inactive mark stands for: 7 days before the day it was set."""
+    value = parse_time(inactive_since)
+    if value is None:
+        return None
+    return value.astimezone(event_zone()).date() - datetime.timedelta(days=MARKED_INACTIVE_DAYS)
 
 
 def is_inactive(f: Facts, today: datetime.date) -> bool:
@@ -271,7 +285,9 @@ def decide(key: str, name: str, rank: int, f: Facts, now: datetime.datetime, pro
     if is_inactive(f, today):
         floor = floor_rank(f)
         if floor is not None and floor < rank:
-            return Change(key, name, DEMOTE, rank, floor, f"last seen {f.last_seen.isoformat()}"), st
+            seen = f.last_seen.isoformat()
+            note = f"marked inactive, counted as last seen {seen}" if f.marked_inactive else f"last seen {seen}"
+            return Change(key, name, DEMOTE, rank, floor, note), st
     if st.eligible:
         note = "last seen unknown" if st.activity is not None and st.activity.met is None else ""
         return Change(key, name, PROMOTE, rank, st.next_rank, note), st

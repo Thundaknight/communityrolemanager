@@ -34,7 +34,7 @@ from ..events import event_zone
 from ..guildos import MAX_BYTES, GuildOSRow, ImportError_, parse_roster
 from ..ladder import (
     APPOINTED, DEMOTE, FROSTLING, HEADMASTER, PROMOTE, RANK_NAMES, RANK_SUMMARY, RESET, SNOWCALLER, TOP_EARNED,
-    Change, Facts, Status, days_since, decide, in_week, rank_name, status, tenure_start, week_start,
+    Change, Facts, Status, days_since, decide, in_week, marked_last_seen, rank_name, status, tenure_start, week_start,
 )
 from ..level60 import LEVEL_CAP, entry_key
 from ..tenure import ensure_baseline
@@ -216,13 +216,16 @@ class LadderData:
         r = self.ladder.get(entry_key(entry))
         attendance = guildos.attendance if guildos else (r["attendance"] if r is not None and use_stored else None)
         last_seen = guildos.last_seen if guildos else (from_iso_date(r["last_seen"]) if r is not None and use_stored else None)
+        # An officer's inactive mark (web page) wins over GuildOS while it is on.
+        marked = marked_last_seen(r["inactive_since"]) if r is not None else None
         return Facts(
             level=entry.level,
             days=days_since(joined_on(entry, self.index, today), today),
             attendance=attendance,
             professions=professions,
             events_led=r["events_led"] if r is not None else 0,
-            last_seen=last_seen,
+            last_seen=marked or last_seen,
+            marked_inactive=marked is not None,
         )
 
 

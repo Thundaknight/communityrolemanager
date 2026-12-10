@@ -89,6 +89,12 @@ class RoleBot(commands.Bot):
             self.comlink = comlink_proc.EmbeddedComlink()
             await self.comlink.start()
         await self.load_all()
+        # The officer web page starts only when its .env values are set.
+        from .web import WebApp, WebConfig
+        web_config = WebConfig.from_env()
+        if web_config is not None:
+            self.web = WebApp(self, web_config)
+            await self.web.start()
         # Global commands: they work in every server the bot is invited to.
         synced = await self.tree.sync()
         log.info("Synced %d commands for all servers", len(synced))
@@ -111,6 +117,8 @@ class RoleBot(commands.Bot):
                 log.warning("Could not check old commands in %s: %s", guild.name, exc)
 
     async def close(self) -> None:
+        if getattr(self, "web", None) is not None:
+            await self.web.stop()
         if getattr(self, "comlink", None) is not None:
             await self.comlink.stop()
         if getattr(self, "db", None) is not None:

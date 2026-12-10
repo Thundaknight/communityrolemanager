@@ -4,6 +4,9 @@ services:
     container_name: arctic-role-bot
     restart: unless-stopped
     env_file: .env
+    ports:
+      # Officer web page (WEB_PORT); point Nginx Proxy Manager at http://<server IP>:8094
+      - "8094:8094"
     volumes:
       # Unraid appdata; holds the SQLite database
       - /mnt/user/appdata/arctic-role-bot:/data
