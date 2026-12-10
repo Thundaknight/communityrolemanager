@@ -73,11 +73,14 @@ def test_one_rank_per_week_and_activity():
 def test_inactive_drops_no_lower_than_level_and_tenure_allow():
     gone = Facts(level=60, days=90, last_seen=SAT.date() - datetime.timedelta(days=31))
     change, _ = decide("k", "N", FROSTSAGE, gone, SAT)
-    assert change.kind == DEMOTE and change.new == SNOWCALLER
+    assert change.kind == DEMOTE and change.new == FROSTKEEPER       # one rank per week
+    assert decide("k", "N", GLACIAL_ADEPT, gone, SAT)[0].new == SNOWCALLER
+    this_week = (SAT - datetime.timedelta(hours=1)).isoformat()
+    assert decide("k", "N", FROSTKEEPER, gone, SAT, demoted_at=this_week)[0] is None   # already dropped this week
     assert decide("k", "N", SNOWCALLER, gone, SAT)[0] is None
     assert decide("k", "N", RIMEWALKER, gone, SAT)[0] is None
     mid = Facts(level=45, days=20, last_seen=gone.last_seen)
-    assert decide("k", "N", GLACIAL_ADEPT, mid, SAT)[0].new == SCHOLAR    # e.g. after a manual rank
+    assert decide("k", "N", RIMEWALKER, mid, SAT)[0].new == SCHOLAR    # floor: level 45 + 20 days
     unknown = Facts(level=60, days=None, last_seen=gone.last_seen)
     assert decide("k", "N", FROSTKEEPER, unknown, SAT)[0] is None          # tenure unknown: never dropped
     assert decide("k", "N", PUPIL, gone, SAT)[0] is None
@@ -241,16 +244,16 @@ def test_skip_demotion_and_rejoin(bnet):
         plan = await cog.build_plan(row, csv_rows(), datetime.datetime.now(UTC))
         assert "ann-climber" not in {c.key for c in plan.changes}
         assert any(h.startswith("Ann Climber: qualifies for Pupil, but promotion skipped") for h in plan.held)
-        # Inactive 30+ days: silent drop, only in the officer channel; Cy (level 45, 35 days) floors at Scholar.
+        # Inactive 30+ days: silent drop of one rank, only in the officer channel (Cy's floor would be Scholar).
         await env.db.set_ladder_rank(row["id"], "cy-alt", "Cy Alt", GLACIAL_ADEPT, "set", 1)
         old = (SAT.date() - datetime.timedelta(days=40)).isoformat()
         rows = parse_roster(f"Name,Class,Attendance%,LastSeen\nCy Alt,MAGE,0,{old}\n".encode())
         plan = await cog.build_plan(row, rows, SAT)
-        assert [(c.name, c.kind, c.new) for c in plan.of(DEMOTE)] == [("Cy Alt", DEMOTE, SCHOLAR)]
+        assert [(c.name, c.kind, c.new) for c in plan.of(DEMOTE)] == [("Cy Alt", DEMOTE, SNOWCALLER)]
         env.guild.channel(WELCOME).sent.clear()
         await cog.apply_plan(env.guild, row, plan, env.admin)
         assert not any("Cy Alt" in (k.get("embeds") or [None])[0].description for _, k in env.guild.channel(WELCOME).sent)
-        assert "⬇️ Cy Alt: Glacial Adept → **Scholar** (inactive 30+ days" in env.guild.channel(OFFICERS).sent[-1][0]
+        assert "⬇️ Cy Alt: Glacial Adept → **Snowcaller** (inactive 30+ days" in env.guild.channel(OFFICERS).sent[-1][0]
         # Rejoined (time in the guild starts later than stored): back to Frostling.
         snap = json.loads((await env.db.get_snapshot(row["id"]))["entries"])
         for e in snap:
@@ -258,7 +261,7 @@ def test_skip_demotion_and_rejoin(bnet):
                 e.update(first_seen=SAT.date().isoformat(), joined_seen=True)
         await env.db.save_snapshot(row["id"], LINK, snap)
         plan = await cog.build_plan(row, csv_rows(), SAT)
-        assert [(c.kind, c.old, c.new) for c in plan.changes if c.key == "cy-alt"][0] == ("reset", SCHOLAR, FROSTLING)
+        assert [(c.kind, c.old, c.new) for c in plan.changes if c.key == "cy-alt"][0] == ("reset", SNOWCALLER, FROSTLING)
     run(go())
 
 

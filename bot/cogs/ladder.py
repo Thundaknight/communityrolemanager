@@ -475,7 +475,8 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
             facts = data.facts(entry, today, csv_rows.get(normalize_name(entry.name)), use_stored=False,
                                professions=professions.get(key))
             change, st = decide(key, entry.name, current[key], facts, now,
-                                r["promoted_at"] if r is not None else None, r["skip_week"] if r is not None else None)
+                                r["promoted_at"] if r is not None else None, r["skip_week"] if r is not None else None,
+                                r["demoted_at"] if r is not None else None)
             if change is not None:
                 plan.changes.append(change)
             elif st.qualifies:
@@ -498,7 +499,9 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
                 r = fresh.get(key)
                 held_rank = r["rank"] if r is not None else FROSTLING
                 promoting = any(c.kind == PROMOTE for c in group)
-                if held_rank != group[0].old or (promoting and r is not None and in_week(r["promoted_at"], now)):
+                demoting = any(c.kind == DEMOTE for c in group)
+                if held_rank != group[0].old or (r is not None and (
+                        (promoting and in_week(r["promoted_at"], now)) or (demoting and in_week(r["demoted_at"], now)))):
                     skipped.append(group[0].name)
                     continue
                 changes += group

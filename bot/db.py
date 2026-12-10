@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -325,10 +325,13 @@ CREATE INDEX idx_ladder_history ON ladder_history (guild_id, char_key, id);
 # inactive there (UTC time).
 _SCHEMA_V16 = "ALTER TABLE ladder ADD COLUMN inactive_since TEXT;"
 
+# v17: `ladder.demoted_at` (UTC), the last inactivity drop, so a character drops at most one rank per week.
+_SCHEMA_V17 = "ALTER TABLE ladder ADD COLUMN demoted_at TEXT;"
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17,
 }
 
 # Columns /guild commands are allowed to change.
@@ -721,10 +724,11 @@ class Database:
         await self._ensure_ladder(guild_id, char_key, ingame_name)
         row = await self._one("SELECT rank FROM ladder WHERE guild_id = ? AND char_key = ?", (guild_id, char_key))
         old = row["rank"] if row else 1
+        # A Saturday promotion or inactivity drop also records when, for the one-change-per-week rule.
+        stamp = {"promote": ", promoted_at = ?", "demote": ", demoted_at = ?"}.get(reason, "") if promoted else ""
         await self.conn.execute(
-            "UPDATE ladder SET rank = ?, rank_since = ?" + (", promoted_at = ?" if promoted else "")
-            + " WHERE guild_id = ? AND char_key = ?",
-            (new_rank, at, *((at,) if promoted else ()), guild_id, char_key),
+            "UPDATE ladder SET rank = ?, rank_since = ?" + stamp + " WHERE guild_id = ? AND char_key = ?",
+            (new_rank, at, *((at,) if stamp else ()), guild_id, char_key),
         )
         await self.conn.execute(
             "INSERT INTO ladder_history (guild_id, char_key, ingame_name, old_rank, new_rank, reason, by_user, at) "
@@ -784,7 +788,7 @@ class Database:
                      guild_id, i["key"]),
                 )
             for key, name, new_rank, reason in changes:
-                await self._write_rank(guild_id, key, name, new_rank, reason, by_user, promoted=reason == "promote", at=at)
+                await self._write_rank(guild_id, key, name, new_rank, reason, by_user, promoted=reason in ("promote", "demote"), at=at)
             await self.conn.commit()
         except Exception:
             await self.conn.rollback()

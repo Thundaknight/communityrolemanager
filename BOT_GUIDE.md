@@ -419,9 +419,9 @@ official rank list. Commands: see [`COMMANDS.md`](COMMANDS.md#rank-ladder-ladder
   `/ladder set ... skip_promotion:Yes` holds one character back for the current week.
 - **Activity:** a promotion needs the character online in the last 7 days, from GuildOS's `LastSeen`. An
   empty `LastSeen` is "unknown" and doesn't block (the preview counts these). A `LastSeen` more than 30
-  days old drops the character at the next update, without a public post, but never below the highest of
-  Pupil to Snowcaller it still meets: level and time in the guild don't go down, so in practice only Glacial
-  Adept, Frostkeeper and Frostsage drop, to Snowcaller. Appointed ranks are never dropped, and nobody is
+  days old drops the character **one rank per Saturday update**, without a public post, until it reaches the
+  highest of Pupil to Snowcaller it still meets: level and time in the guild don't go down, so in practice only
+  Glacial Adept, Frostkeeper and Frostsage drop, down to Snowcaller. Appointed ranks are never dropped, and nobody is
   dropped while their level or time in the guild is unknown. Rejoining is the only way back to Frostling.
   Officers can also mark a character inactive on the [web page](#officer-web-page).
 - **Where the numbers come from:** level and roster membership from Battle.net (live); professions from
@@ -458,8 +458,8 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
     15 minutes.
   - **In-game roster:** every Battle.net character with level, rank, Discord link (or "unlinked") and a
     **Mark inactive / Mark active** button. A marked character counts as last seen 7 days before the mark
-    (it overrides GuildOS's `LastSeen`): it can't be promoted, and once that reaches 30+ days it drops
-    back at the Saturday update, shown in the preview first (never below what its level and time in the
+    (it overrides GuildOS's `LastSeen`): it can't be promoted, and once that reaches 30+ days it drops one
+    rank per Saturday update, shown in the preview first (never below what its level and time in the
     guild earn). It stays marked until Mark active is pressed. Every toggle goes to the audit log.
 
 **Setup**
@@ -548,6 +548,12 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and
   encounter endpoints Battle.net returns for a character, to plan a dungeon-run check.
+
+### 2026-12-09 (inactive drops one rank per week)
+- An inactive character (GuildOS `LastSeen` or a web-page mark 30+ days old) now drops one rank per Saturday
+  update until it reaches its floor (Snowcaller for a level 60), instead of straight to the floor. Running the
+  update twice in a week won't drop anyone twice. Database upgrade to version 17 (runs automatically).
+  Rebuild the container.
 
 ### 2026-12-09 (officer web page)
 - New [officer web page](#officer-web-page) with Discord login for bot admins and server administrators:

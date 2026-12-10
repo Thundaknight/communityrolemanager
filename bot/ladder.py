@@ -7,9 +7,9 @@ Rules:
 - Ranks are per character. Each rank's requirements include those of the ranks below it.
 - A character moves up at most one rank per promotion week (Saturday 12:00 to Saturday 11:59 Pacific),
   and only when it was online in the last 7 days. An unknown last-seen date does not block a promotion.
-- A character with a known last-seen date more than 30 days ago drops to its floor: the highest of
-  Pupil-Snowcaller it still meets (level and time in the guild never go down), so in practice only
-  Glacial Adept, Frostkeeper and Frostsage drop, to Snowcaller. Ranks 9-10 (appointed) are never changed
+- A character with a known last-seen date more than 30 days ago drops one rank per week until it reaches its
+  floor: the highest of Pupil-Snowcaller it still meets (level and time in the guild never go down), so in
+  practice only Glacial Adept, Frostkeeper and Frostsage drop, down to Snowcaller. Ranks 9-10 (appointed) are never changed
   by the weekly run, and nobody is dropped while their level or time in the guild is unknown.
 - Time in the guild counts from TENURE_START at the earliest.
 """
@@ -276,7 +276,7 @@ class Change:
 
 
 def decide(key: str, name: str, rank: int, f: Facts, now: datetime.datetime, promoted_at: Optional[str] = None,
-           skip_week: Optional[str] = None) -> tuple[Optional[Change], Status]:
+           skip_week: Optional[str] = None, demoted_at: Optional[str] = None) -> tuple[Optional[Change], Status]:
     """This week's change for one character (or None) and its status."""
     today = now.astimezone(event_zone()).date()
     st = status(rank, f, now, promoted_at, skip_week)
@@ -284,10 +284,10 @@ def decide(key: str, name: str, rank: int, f: Facts, now: datetime.datetime, pro
         return None, st
     if is_inactive(f, today):
         floor = floor_rank(f)
-        if floor is not None and floor < rank:
+        if floor is not None and floor < rank and not in_week(demoted_at, now):
             seen = f.last_seen.isoformat()
             note = f"marked inactive, counted as last seen {seen}" if f.marked_inactive else f"last seen {seen}"
-            return Change(key, name, DEMOTE, rank, floor, note), st
+            return Change(key, name, DEMOTE, rank, max(floor, rank - 1), note), st
     if st.eligible:
         note = "last seen unknown" if st.activity is not None and st.activity.met is None else ""
         return Change(key, name, PROMOTE, rank, st.next_rank, note), st
