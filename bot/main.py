@@ -29,6 +29,7 @@ EXTENSIONS = (
     "bot.cogs.events",
     "bot.cogs.ladder",
     "bot.cogs.weather",
+    "bot.cogs.voice",
 )
 
 

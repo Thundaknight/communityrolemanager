@@ -45,7 +45,7 @@ update any section the change affects.**
 | **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
 | **Events** | Officer+ and admins run stat-tracking events for a WoW: Forever guild (`/event create`, `start`, `end`): honorable kills, quests or creatures killed gained between start and end, with an optional reward. `/event status` shows the top five while it runs; results go to the welcome channel. |
 | **Daily checks** | Every morning at 8:00 Pacific, posts mismatches to each guild's officer channel, and (STFC, SWGOH, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
-| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): new Discord members, players who joined a guild, in-game roster changes, images, videos or messages in the channels and categories you choose to watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
+| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): time spent in voice, new Discord members, players who joined a guild, in-game roster changes, images, videos or messages in the channels and categories you choose to watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
 | **Departures** | When someone leaves the Discord server, their roster entries and officer posts are cleared, pending applications are closed, and each affected guild's officers are told. |
@@ -456,6 +456,7 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | Line | Counts |
 | --- | --- |
 | 🌡️ Activity reading | Messages from people in every text channel, thread and forum post the bot can read, except staff channels (see below). The busier the day, the warmer: 🥶 Deep freeze (−35 to −25°C), ❄️ Frigid (−25 to −15°C), 🌨️ Crisp (−15 to −5°C), ☁️ Mild (−5 to +2°C), ☀️ Thaw (+2 to +5°C). The temperature slides within each step as the count climbs; Thaw tops out at +5°C at twice the last count. The four message counts where it moves up a step are set on the Settings page (default 25, 100, 300, 750). |
+| 🎙️ Voice | How many people spent how long in voice, e.g. "🎙️ **12** people spent **9h 40m** in voice", with the busiest voice channel under it. Only public voice channels that aren't left out; never stage channels, the AFK channel or bots. Only totals are shown, never who was in voice. |
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
@@ -467,9 +468,14 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 - **Left out of the overall count:** each guild's officer and applications channels, the audit log channel,
   and anything added to the exclude list on the Settings page (a channel, thread, forum, or a category for all its
   channels). Leaving out a channel, forum or category leaves out its threads too.
-- Staff channels are never named: the busiest channel and most reacted message only come from channels
-  @everyone can see (a thread or forum post when its channel is, unless it is a private thread). Bot posts and
-  system messages aren't counted.
+- **Public** means @everyone or any guild's member role can see the channel (a thread or forum post when its channel
+  is, unless it is a private thread). Staff channels are never named: the busiest channel and most reacted message
+  only come from public channels. Bot posts and system messages aren't counted.
+- **Voice:** voice channels' text chat counts like a channel, but only when the voice channel is public. Time in
+  voice is logged as people join, move and leave (Discord keeps no history of it), and warms the activity reading:
+  every 5 minutes in voice counts as one message. A Messages or All watch on a voice channel or category adds
+  "🎙️ **4h 10m** in voice". After a restart the bot catches up with who is in voice; time while it was down is
+  counted for people who stayed, not for people who left. The log only keeps 30 days.
 - **Threads and forum posts** count as channels of their own: one can be the busiest channel, hold the most reacted
   message, or be named as a category's most active. Open threads and ones that archived since yesterday are both
   read. Public threads need the same View Channel and Read Message History as their channel; private threads also
@@ -616,7 +622,7 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 
 ### 2026-12-10 (Weather Report and Settings page)
 - New daily [Weather Report](#weather-report) at 8:30 Pacific: an activity temperature (busier is warmer, a very
-  busy day thaws above 0°C), yesterday's new members, guild joins, in-game
+  busy day thaws above 0°C; time in voice warms it too), time spent in voice and by how many people, yesterday's new members, guild joins, in-game
   roster changes, watched channels or categories (images, videos and links, or messages; a category names its
   busiest channel), busiest channel and most reacted message, as a snowy
   forecast with quips (written fresh by Gemini when `GEMINI_API_KEY` is set). Off until turned on in Settings.
@@ -634,9 +640,9 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 - Setup: **switch on Message Content Intent** in the developer portal (Bot → Privileged Gateway Intents)
   **before** deploying, or the bot can't connect. Add `GEMINI_API_KEY=` (and optionally `GEMINI_MODEL`,
   `ROSTER_CHECK_TIME`, `WEATHER_REPORT_TIME`) to `.env`; remove `ROSTER_CHECK_HOUR_UTC`. `tzdata` must be
-  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to versions 18, 19 and 20 (runs
+  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to versions 18, 19, 20 and 21 (runs
   automatically; a Garden or videos channel saved before watches existed becomes a watch, and version 20 lets
-  watches count All). Rebuild the container.
+  watches count All, version 21 adds the voice log). Rebuild the container.
 
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and

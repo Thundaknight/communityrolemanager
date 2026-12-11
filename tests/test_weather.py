@@ -53,6 +53,8 @@ class Text(FakeChannel):
     def permissions_for(self, who):
         if who is self.guild.default_role:
             return SimpleNamespace(view_channel=self.public)
+        if who is not self.guild.me and getattr(who, "id", None) is not None:   # another role
+            return SimpleNamespace(view_channel=self.public or who.id in getattr(self, "roles_can_see", ()))
         return SimpleNamespace(view_channel=self.readable, send_messages=True, embed_links=True,
                                read_message_history=self.readable)
 
@@ -92,6 +94,17 @@ class Thread(FakeChannel):
     history = Text.history
 
 
+class Voice(Text):
+    """A voice channel: its own text chat, people sitting in it, no threads."""
+
+    def __init__(self, guild, id, name, public=True, messages=(), members=(), stage=False):
+        super().__init__(guild, id, name, public=public, messages=messages)
+        guild.text_channels.remove(self)
+        self.type = discord.ChannelType.stage_voice if stage else discord.ChannelType.voice
+        self.members = list(members)
+        guild.voice_channels.append(self)
+
+
 def category(guild, id, name, channels):
     cat = SimpleNamespace(id=id, name=name, type=discord.ChannelType.category, text_channels=list(channels), position=0)
     for channel in channels:
@@ -107,7 +120,8 @@ def weather_env():
     g.name = "Arctic Academy"
     g.text_channels = []
     g.default_role = SimpleNamespace(id=SERVER)
-    g.categories, g.threads, g.forums = [], [], []
+    g.categories, g.threads, g.forums, g.voice_channels = [], [], [], []
+    g.afk_channel = None
     return env
 
 
@@ -299,7 +313,7 @@ async def report_world():
     await env.db.add_watch(SERVER, 700, "all")
     env.bot.intents = SimpleNamespace(message_content=True)
     env.bot.get_cog = lambda name: None
-    server = SimpleNamespace(**{**g.__dict__, "members": members, "get_channel": g.get_channel})
+    server = SimpleNamespace(**{**g.__dict__, "members": members, "get_channel": g.get_channel, "get_role": g.get_role})
     env.bot.guilds = [server]
     return env, g, server, general
 
@@ -548,6 +562,8 @@ def test_settings_threads_and_forums():
         forum.type = discord.ChannelType.forum
         g.forums.append(forum)
         Thread(forum, 851, "Need a healer")
+        g.voice_channels, g.afk_channel = [], None
+        Voice(g, 660, "Raid Comms").guild = g
         client, csrf = await logged_in(env, env.admin.id)
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "💬 lfg (forum)</option>" in text and "› Need a healer</option>" in text and "› Raids</option>" in text
@@ -561,6 +577,9 @@ def test_settings_threads_and_forums():
         assert "#general-chat › Need a healer" not in text
         assert "💬 lfg › Need a healer is now left out" in await (await post_raw(client, csrf, "exclude", target="851")).text()
         assert json.loads((await env.db.get_weather(SERVER))["excluded"]) == [650, 851]
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
+        assert "🔊 Raid Comms (voice)</option>" in text
+        assert "Watching 🔊 Raid Comms: messages." in await (await post_raw(client, csrf, "watch", target="660", kind="messages")).text()
         await client.close()
     run(go())
 
@@ -759,3 +778,132 @@ def test_hidden_channels_are_spotted_on_real_discord_objects():
     assert is_hidden(channel("staff-only", deny_everyone))                # the bot's permissions say no
     assert is_hidden(channel("___hidden___", deny_everyone, flags=1 << 17, kind=4))   # a hidden category
     assert not is_hidden(channel("general"))
+
+
+# ---- voice ------------------------------------------------------------------------------------------
+from bot.cogs.voice import VoiceTracker  # noqa: E402
+
+
+def vstate(channel):
+    return SimpleNamespace(channel=channel)
+
+
+def iso(moment):
+    return weather.utc_iso(moment)
+
+
+def test_voice_tracker_logs_stays_and_catches_up_after_a_restart():
+    async def go():
+        env = await weather_env().start()
+        g = env.guild
+        lobby = Voice(g, 901, "Lobby")
+        raid = Voice(g, 902, "Raid Comms")
+        stage = Voice(g, 903, "Town Hall", stage=True)
+        afk = Voice(g, 904, "AFK")
+        g.afk_channel = afk
+        for vc in (lobby, raid, stage, afk):
+            vc.guild = g
+        env.bot.guilds = [g]
+        cog = VoiceTracker(env.bot)
+        ann = FakeMember(g, 70)
+        await cog.on_voice_state_update(ann, vstate(None), vstate(lobby))
+        await cog.on_voice_state_update(ann, vstate(lobby), vstate(lobby))      # mute/deafen: nothing new
+        await cog.on_voice_state_update(ann, vstate(lobby), vstate(raid))       # move: one closes, one opens
+        await cog.on_voice_state_update(ann, vstate(raid), vstate(stage))       # stage: not logged
+        rows = await env.db._all("SELECT channel_id, ended_at FROM voice_sessions ORDER BY id")
+        assert [r["channel_id"] for r in rows] == [901, 902] and all(r["ended_at"] for r in rows)
+        await cog.on_voice_state_update(ann, vstate(stage), vstate(afk))        # AFK: not logged
+        assert await env.db.open_voice_sessions(SERVER) == []
+        bots = SimpleNamespace(bot=True, id=72, guild=g)
+        await cog.on_voice_state_update(bots, vstate(None), vstate(lobby))      # bots: never
+        assert await env.db.open_voice_sessions(SERVER) == []
+
+        # A restart: Ann is still in the Lobby (her stay carries on), Bo left while the bot was down (closed at
+        # the last heartbeat), Cy joined while it was down (opened now).
+        await env.db.open_voice(SERVER, 901, 70, "2026-12-10T10:00:00+00:00")
+        await env.db.open_voice(SERVER, 902, 80, "2026-12-10T10:00:00+00:00")
+        await env.db.touch_voice("2026-12-10T11:00:00+00:00")
+        lobby.members = [ann, SimpleNamespace(bot=False, id=81)]
+        await cog.reconcile(g)
+        stays = {(r["user_id"], r["channel_id"]): r for r in await env.db._all("SELECT * FROM voice_sessions WHERE started_at LIKE '2026%' OR ended_at IS NULL")}
+        assert stays[(70, 901)]["ended_at"] is None
+        assert stays[(80, 902)]["ended_at"] == "2026-12-10T11:00:00+00:00"
+        assert stays[(81, 901)]["ended_at"] is None
+    run(go())
+
+
+def test_voice_time_in_the_report():
+    async def go():
+        env = await weather_env().start()
+        g = env.guild
+        g.members = {}
+        open_vc = Voice(g, 901, "Lobby", messages=[msg(), msg()])                      # @everyone sees it
+        guild_vc = Voice(g, 902, "Raid Comms", public=False)                           # only the guild's members
+        guild_vc.roles_can_see = {10}
+        staff_vc = Voice(g, 903, "Officer Comms", public=False, messages=[msg()] * 3)  # private: never counted
+        left_out = Voice(g, 904, "Music Bot", )
+        for vc in (open_vc, guild_vc, staff_vc, left_out):
+            vc.guild = g
+        await env.db.add_game(SERVER, "SWGOH", "swgoh")
+        game = (await env.db.get_game(SERVER, "SWGOH"))["id"]
+        await env.db.add_guild(SERVER, game, "Frost", 10, 20)
+        g.role(10)
+        await env.db.set_weather(SERVER, excluded=json.dumps([904]))
+        await env.db.add_watch(SERVER, 903, "messages")                                # a watch counts it anyway
+        day = datetime.datetime(2026, 12, 10, tzinfo=PT)
+        at = lambda h, m=0: iso(day + datetime.timedelta(hours=h, minutes=m))
+        for user, vc, a, b in [
+            (1, 901, at(-1), at(1)),          # started the night before: only the hour after midnight counts
+            (2, 901, at(20), at(21, 30)),
+            (1, 902, at(19), at(23)),         # 4h in a channel only the guild role sees: public
+            (3, 903, at(10), at(12)),         # private: not in the totals
+            (4, 904, at(10), at(12)),         # left out
+        ]:
+            await env.db.open_voice(SERVER, vc, user, a)
+            await env.db.close_voice(SERVER, user, b)
+        server = SimpleNamespace(**{**g.__dict__, "members": [], "get_channel": g.get_channel, "get_role": g.get_role})
+        _, start, end = weather.report_window(NOW)
+        stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
+        assert stats.voice_seconds == (60 + 90 + 240) * 60 and stats.voice_people == 2
+        assert stats.voice_busiest == (902, 240 * 60)
+        assert stats.messages == 2                                  # the Lobby's chat; not the private channel's
+        assert stats.watches[0].voice_seconds == 120 * 60           # the watched staff channel
+        lines = {l.key: l.text for l in weather.build_lines(stats)}
+        assert lines["voice"] == "🎙️ **2** people spent **6h 30m** in voice\n └ busiest: <#902> (4h)"
+        assert "2 messages and 6h 30m in voice across the Academy" in lines["activity"]
+        # Voice warms the reading: 2 messages alone are Deep freeze; 390 voice minutes add 78, so 80: Frigid.
+        assert weather.activity_units(2, stats.voice_seconds) == 80
+        assert lines["activity"].startswith("❄️ **") and "Frigid" in lines["activity"]
+        assert lines["watch1"] == "💬 **3** messages in <#903> · 🎙️ **2h** in voice"
+    run(go())
+
+
+def test_voice_durations_and_watch_lines():
+    assert [weather.duration(s) for s in (30, 60, 3600, 5400, 34800)] == ["under a minute", "1m", "1h", "1h 30m", "9h 40m"]
+    quiet = weather.WatchCount("messages", 5, "raid", False, 0, voice_seconds=1500)
+    assert weather.build_lines(weather.Stats(watches=[quiet]))[0].text == "🎙️ **25m** in voice in <#5>"
+    pics = weather.WatchCount("pictures", 5, "raid", False, 0, voice_seconds=1500)   # an images watch ignores voice
+    assert weather.build_lines(weather.Stats(watches=[pics])) == []
+
+
+def test_upgrade_adds_voice_time_and_keeps_everything(tmp_path):
+    """A database at v20 (watches with "all") gets the voice table; its watches are untouched."""
+    import aiosqlite
+    from bot.db import MIGRATIONS, Database
+
+    async def go():
+        path = str(tmp_path / "bot.db")
+        async with aiosqlite.connect(path) as conn:
+            for version in range(1, 21):
+                await conn.executescript(MIGRATIONS[version])
+                await conn.execute(f"PRAGMA user_version = {version}")
+            await conn.execute("INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, 700, 'all')", (SERVER,))
+            await conn.commit()
+        db = await Database.open(path)
+        assert [(w["target_id"], w["kind"]) for w in await db.list_watches(SERVER)] == [(700, "all")]
+        await db.open_voice(SERVER, 901, 1, "2026-12-10T10:00:00+00:00")
+        assert len(await db.open_voice_sessions(SERVER)) == 1
+        await db.close_voice(SERVER, 1, "2026-12-10T11:00:00+00:00")
+        assert await db.prune_voice("2026-12-11T00:00:00+00:00") == 1
+        await db.close()
+    run(go())

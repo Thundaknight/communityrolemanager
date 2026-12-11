@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -383,10 +383,27 @@ DROP TABLE weather_watches;
 ALTER TABLE weather_watches_new RENAME TO weather_watches;
 """
 
+# v21: time spent in voice channels, for the Weather Report. One row per stay in one channel; `ended_at` is empty
+# while the person is still there. `last_seen` is moved forward every few minutes while the bot runs, so a stay the
+# bot missed the end of (a restart) is closed at the last time it was known, not stretched over the downtime.
+# Times are UTC ISO strings. Rows older than 30 days are removed by the daily report.
+_SCHEMA_V21 = """
+CREATE TABLE voice_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id  INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    user_id    INTEGER NOT NULL,
+    started_at TEXT    NOT NULL,
+    last_seen  TEXT    NOT NULL,
+    ended_at   TEXT
+);
+CREATE INDEX idx_voice_open ON voice_sessions (server_id, ended_at);
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
@@ -665,6 +682,40 @@ class Database:
 
     async def remove_watch(self, server_id: int, watch_id: int) -> int:
         return await self._count("DELETE FROM weather_watches WHERE server_id = ? AND id = ?", (server_id, watch_id))
+
+    # ---- voice time ---------------------------------------------------------------------
+    async def open_voice(self, server_id: int, channel_id: int, user_id: int, at: str) -> int:
+        return await self._run(
+            "INSERT INTO voice_sessions (server_id, channel_id, user_id, started_at, last_seen) VALUES (?, ?, ?, ?, ?)",
+            (server_id, channel_id, user_id, at, at),
+        )
+
+    async def close_voice(self, server_id: int, user_id: int, at: str) -> int:
+        """End whatever stay this person has open in this server."""
+        return await self._count(
+            "UPDATE voice_sessions SET ended_at = ?, last_seen = ? WHERE server_id = ? AND user_id = ? AND ended_at IS NULL",
+            (at, at, server_id, user_id),
+        )
+
+    async def end_voice_session(self, session_id: int, at: str) -> None:
+        await self._run("UPDATE voice_sessions SET ended_at = ? WHERE id = ?", (at, session_id))
+
+    async def open_voice_sessions(self, server_id: int) -> list[aiosqlite.Row]:
+        return await self._all("SELECT * FROM voice_sessions WHERE server_id = ? AND ended_at IS NULL", (server_id,))
+
+    async def touch_voice(self, at: str) -> None:
+        """Mark every open stay as still going at `at` (all servers)."""
+        await self._run("UPDATE voice_sessions SET last_seen = ? WHERE ended_at IS NULL", (at,))
+
+    async def voice_sessions_between(self, server_id: int, start: str, end: str) -> list[aiosqlite.Row]:
+        """Stays that overlap [start, end): open ones included."""
+        return await self._all(
+            "SELECT * FROM voice_sessions WHERE server_id = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)",
+            (server_id, end, start),
+        )
+
+    async def prune_voice(self, before: str) -> int:
+        return await self._count("DELETE FROM voice_sessions WHERE ended_at IS NOT NULL AND ended_at < ?", (before,))
 
     async def new_guild_members(self, server_id: int, start: str, end: str) -> list[aiosqlite.Row]:
         """Players approved or added by an officer between two UTC ISO times, counted per guild.

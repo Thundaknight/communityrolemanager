@@ -108,6 +108,23 @@ def reading(messages: int, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> 
     return temperature, CONDITIONS[band], CONDITION_EMOJI[band]
 
 
+# Voice warms the reading too: every five minutes someone spends in voice counts as one message.
+VOICE_SECONDS_PER_MESSAGE = 300
+
+
+def activity_units(messages: int, voice_seconds: int) -> int:
+    return messages + voice_seconds // VOICE_SECONDS_PER_MESSAGE
+
+
+def duration(seconds: int) -> str:
+    """"9h 40m", "35m", "2h"; under a minute reads "under a minute"."""
+    minutes = int(seconds) // 60
+    if minutes < 1:
+        return "under a minute"
+    hours, minutes = divmod(minutes, 60)
+    return " ".join(x for x in (f"{hours}h" if hours else "", f"{minutes}m" if minutes else "") if x)
+
+
 def degrees(temperature: int) -> str:
     """"-3°C", "0°C", "+4°C"."""
     return f"{temperature:+d}°C" if temperature else "0°C"
@@ -124,6 +141,15 @@ class WatchCount:
     count: int = 0                    # for "all": messages
     per_channel: dict[int, int] = field(default_factory=dict)   # for "all": messages per channel
     parts: dict[str, int] = field(default_factory=dict)         # "all" only: pictures, videos, messages
+    voice_seconds: int = 0            # time spent in its voice channels (messages and "all" watches only)
+
+    @property
+    def shows_voice(self) -> bool:
+        return self.kind in ("messages", "all") and self.voice_seconds >= 60
+
+    @property
+    def has_news(self) -> bool:
+        return bool(self.count or self.shows_voice)
 
     @property
     def busiest(self) -> Optional[int]:
@@ -147,6 +173,9 @@ class Stats:
     guild_joins: list[tuple[str, int]] = field(default_factory=list)          # (guild label, players)
     roster: list[tuple[str, int, int]] = field(default_factory=list)          # (guild label, joined, left)
     watches: list[WatchCount] = field(default_factory=list)
+    voice_seconds: int = 0                              # in public voice channels, people only
+    voice_people: int = 0
+    voice_busiest: Optional[tuple[int, int]] = None     # (voice channel id, seconds)
     channel_names: dict[int, str] = field(default_factory=dict)              # for Gemini; never mentions
 
 
@@ -180,10 +209,16 @@ def watch_line(n: int, watch: WatchCount) -> Line:
     if watch.kind == "all":
         parts = [f"{emoji} **{watch.parts[k]}** {one if watch.parts[k] == 1 else many}"
                  for k, (emoji, one, many) in ALL_TEXT.items() if watch.parts.get(k)]
+        if watch.shows_voice:
+            parts.append(f"🎙️ **{duration(watch.voice_seconds)}** in voice")
         text = f"❄️ {where}: " + " · ".join(parts)
-    else:
+    elif watch.count:
         emoji, one, many = WATCH_TEXT[watch.kind]
         text = f"{emoji} **{watch.count}** {one if watch.count == 1 else many} in {where}"
+    else:
+        text = f"🎙️ **{duration(watch.voice_seconds)}** in voice in {where}"
+    if watch.count and watch.shows_voice:
+        text += f" · 🎙️ **{duration(watch.voice_seconds)}** in voice"
     if watch.busiest is not None:
         text += f" (most active: <#{watch.busiest}>)"
     return Line(f"watch{n}", text, watch.count)
@@ -214,6 +249,9 @@ def category_block(n: int, watches: list[WatchCount]) -> Line:
             counts.setdefault(kind, value)
     parts = [f"{emoji} **{counts[k]}** {one if counts[k] == 1 else many}"
              for k, (emoji, one, many) in ALL_TEXT.items() if counts.get(k)]
+    voice = next((w.voice_seconds for w in watches if w.shows_voice), 0)
+    if voice:
+        parts.append(f"🎙️ **{duration(voice)}** in voice")
     # The busiest channel by messages when a watch counts them, otherwise by whatever the first watch counts.
     ranked = sorted(watches, key=lambda w: w.kind not in ("messages", "all"))
     busiest = next((w.busiest for w in ranked if w.busiest is not None), None)
@@ -226,13 +264,24 @@ def category_block(n: int, watches: list[WatchCount]) -> Line:
 def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> list[Line]:
     """The report's lines, in order. Anything with nothing to report is left out."""
     lines: list[Line] = []
-    if stats.messages:
-        temp, condition, emoji = reading(stats.messages, thresholds)
-        lines.append(Line("activity", f"{emoji} **{degrees(temp)}, {condition}**: {plural(stats.messages, 'message')} "
-                                      "across the Academy", band_of(stats.messages, thresholds)))
+    units = activity_units(stats.messages, stats.voice_seconds)
+    if stats.messages or stats.voice_seconds >= 60:
+        temp, condition, emoji = reading(units, thresholds)
+        what = " and ".join(x for x in (
+            plural(stats.messages, "message") if stats.messages else "",
+            f"{duration(stats.voice_seconds)} in voice" if stats.voice_seconds >= 60 else "") if x)
+        lines.append(Line("activity", f"{emoji} **{degrees(temp)}, {condition}**: {what} across the Academy",
+                          band_of(units, thresholds)))
     if stats.new_members:
         lines.append(Line("new_members", f"👋 **{stats.new_members}** new {'member' if stats.new_members == 1 else 'members'} "
                                          "joined the Discord", stats.new_members))
+    if stats.voice_people and stats.voice_seconds >= 60:
+        rows = [f"🎙️ **{stats.voice_people}** {'person' if stats.voice_people == 1 else 'people'} spent "
+                f"**{duration(stats.voice_seconds)}** in voice"]
+        if stats.voice_busiest:
+            channel_id, seconds = stats.voice_busiest
+            rows.append(f"{INDENT}busiest: <#{channel_id}> ({duration(seconds)})")
+        lines.append(Line("voice", "\n".join(rows), stats.voice_people))
     if stats.guild_joins:
         total = sum(n for _, n in stats.guild_joins)
         where = ", ".join(f"{label} {n}" for label, n in stats.guild_joins)
@@ -252,11 +301,11 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
     shown: set[int] = set()
     for n, watch in enumerate(stats.watches, 1):
         if not watch.is_category:
-            if watch.count:
+            if watch.has_news:
                 lines.append(watch_line(n, watch))
         elif watch.target_id not in shown:
             shown.add(watch.target_id)
-            group = [w for w in categories[watch.target_id] if w.count]
+            group = [w for w in categories[watch.target_id] if w.has_news]
             if group:
                 lines.append(category_block(n, group))
     if stats.busiest:
@@ -325,13 +374,16 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
     facts: dict[str, Any] = {}
     for line in lines:
         if line.key == "activity":
-            temp, condition, _ = reading(stats.messages, thresholds)
-            facts["activity"] = {"messages": stats.messages, "temperature_c": temp, "condition": condition,
+            temp, condition, _ = reading(activity_units(stats.messages, stats.voice_seconds), thresholds)
+            facts["activity"] = {"messages": stats.messages, "voice_minutes": stats.voice_seconds // 60,
+                                 "temperature_c": temp, "condition": condition,
                                  "scale": "the busier the day, the warmer; above 0°C is a rare, very busy day"}
         elif line.key == "busiest" and stats.busiest:
             facts["busiest"] = {"channel": stats.channel_names.get(stats.busiest[0], "a channel"), "messages": stats.busiest[1]}
         elif line.key == "top_message" and stats.top_message:
             facts["top_message"] = {"reactions": stats.top_message[1]}
+        elif line.key == "voice":
+            facts["voice"] = {"people": stats.voice_people, "minutes": stats.voice_seconds // 60}
         elif line.key == "guild_joins":
             facts["guild_joins"] = {label: n for label, n in stats.guild_joins}
         elif line.key == "roster":

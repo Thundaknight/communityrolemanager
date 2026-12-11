@@ -43,7 +43,9 @@ from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
 from .level60 import entry_key
-from .cogs.weather import HIDDEN_NAME, hidden_reason, is_category, is_forum, is_hidden, is_thread, lookup, parse_ids
+from .cogs.weather import (
+    HIDDEN_NAME, hidden_reason, is_category, is_forum, is_hidden, is_thread, is_voice, lookup, parse_ids,
+)
 from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
@@ -886,7 +888,8 @@ class WebApp:
             '<p class="muted">Each gets its own line in the report, named after the channel, thread, forum or category. '
             "A channel or forum includes its threads and posts; a category includes every channel, thread and forum post "
             "in it (ones added later too), and names the most active one. Threads listed here are the open ones; a watch on "
-            "a thread keeps working after it archives.</p>"
+            "a thread keeps working after it archives. A Messages or All watch also shows time spent in its voice channels "
+            "(🔊).</p>"
             "<table><tr><th>Channel or category</th><th>Counts</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/watch">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
@@ -915,8 +918,10 @@ class WebApp:
             rows.append('<tr><td colspan="2" class="muted">Nothing else excluded.</td></tr>')
         return (
             "<h2>Left out of the overall count</h2>"
-            '<p class="muted">Every text channel the bot can read counts towards the activity reading, except these. '
-            "The busiest channel and most reacted message only ever come from channels everyone can see.</p>"
+            '<p class="muted">Every text channel, thread and forum post the bot can read counts towards the activity reading, '
+            "except these. Voice channels (their chat and the time people spend in them) only count when they are public. "
+            "Public means @everyone or a guild's member role can see it; the busiest channel and most reacted message only "
+            "come from public channels. Stage channels and the AFK channel are never counted.</p>"
             f'<p class="muted">Always left out: {e(", ".join(always)) or "nothing yet"}.</p>'
             "<table><tr><th>Also left out</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/exclude">'
@@ -930,7 +935,7 @@ class WebApp:
         value = str(form.get("target", "")).strip()
         target = lookup(server, int(value)) if value.isdigit() else None
         if target is None or not any(target in getattr(server, attr, [])
-                                     for attr in ("text_channels", "categories", "forums", "threads")):
+                                     for attr in ("text_channels", "categories", "forums", "threads", "voice_channels")):
             raise BotError("Pick a channel or category first.")
         return target
 
@@ -962,6 +967,7 @@ class WebApp:
                             "and Read Message History there.")
         else:
             inside = (list(target.text_channels) + list(getattr(target, "forums", []))
+                      + list(getattr(target, "voice_channels", []))
                       if target in getattr(server, "categories", []) else [target])
             unseen = sum(1 for c in inside if is_hidden(c))
             if unseen:
@@ -1166,6 +1172,8 @@ def describe_target(server, target_id: int) -> str:
         return f"📁 {target.name}"
     if is_forum(target):
         return f"💬 {target.name} (forum)"
+    if is_voice(target):
+        return f"🔊 {target.name}"
     if is_thread(target):
         parent = getattr(target, "parent", None)
         if parent is None:
@@ -1199,6 +1207,7 @@ def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
         if show_hidden or not is_hidden(t):
             threads.setdefault(t.parent_id, []).append(t)
     places = [c for c in list(getattr(server, "text_channels", [])) + list(getattr(server, "forums", []))
+              + list(getattr(server, "voice_channels", []))
               if show_hidden or not is_hidden(c)]
     places.sort(key=lambda c: (getattr(getattr(c, "category", None), "position", -1), c.position))
     for c in places:
@@ -1208,6 +1217,8 @@ def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
             label = hidden_label(c)
         elif is_forum(c):
             label = f"💬 {c.name} (forum)"
+        elif is_voice(c):
+            label = f"🔊 {c.name} (voice)"
         else:
             label = f"#{c.name}"
         out.append((c.id, label + where))

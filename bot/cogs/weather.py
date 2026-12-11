@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import discord
@@ -83,6 +83,10 @@ def is_category(channel) -> bool:
 THREAD_TYPES = (discord.ChannelType.public_thread, discord.ChannelType.private_thread, discord.ChannelType.news_thread)
 
 
+def is_voice(channel) -> bool:
+    return getattr(channel, "type", None) == discord.ChannelType.voice
+
+
 def is_forum(channel) -> bool:
     return getattr(channel, "type", None) == discord.ChannelType.forum
 
@@ -134,7 +138,29 @@ async def list_rooms(guild: discord.Guild, start: datetime) -> list[tuple]:
                 except discord.HTTPException as exc:
                     log.warning("Weather Report: couldn't list archived threads in #%s: %s", parent.name, exc)
         rooms += [(thread, parent) for thread in threads.values()]
+    # Voice channels' own text chat. Stage channels are left out.
+    rooms += [(vc, None) for vc in getattr(guild, "voice_channels", []) if not is_hidden(vc)]
     return rooms
+
+
+async def public_roles(bot, guild: discord.Guild) -> list:
+    """@everyone and every guild's member role: a channel any of them can see counts as public."""
+    roles = [guild.default_role]
+    for row in await bot.db.list_guilds(guild.id):
+        role = guild.get_role(row["member_role_id"]) if row["member_role_id"] else None
+        if role is not None and role not in roles:
+            roles.append(role)
+    return roles
+
+
+def is_public(channel, roles) -> bool:
+    for role in roles:
+        try:
+            if channel.permissions_for(role).view_channel:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 async def excluded_ids(bot, guild: discord.Guild, settings) -> set[int]:
@@ -175,19 +201,22 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
         stats.watches.append(WatchCount(w["kind"], w["target_id"], target.name, is_category(target)))
 
     excluded = await excluded_ids(bot, guild, settings)
-    me, everyone = guild.me, guild.default_role
+    roles = await public_roles(bot, guild)
+    me = guild.me
     per_channel: dict[int, int] = {}
     for room, parent in rooms:
         ids = room_ids(room, parent)
         counted = not (ids & excluded)
+        top = parent or room
+        # Public: @everyone or a guild's member role can see it, and it isn't a private thread. Threads and forum
+        # posts count as channels of their own. A voice channel's chat only counts at all when it is public.
+        public = (counted and is_public(top, roles)
+                  and getattr(room, "type", None) != discord.ChannelType.private_thread)
+        if is_voice(room):
+            counted = public
         watches = [w for w in stats.watches if w.target_id in ids]
         if not (counted or watches) or not readable(room, me):
             continue
-        # Threads and forum posts count as channels of their own. One is public when its channel is and it isn't
-        # a private thread.
-        top = parent or room
-        public = (counted and top.permissions_for(everyone).view_channel
-                  and getattr(room, "type", None) != discord.ChannelType.private_thread)
         if public:
             stats.channel_names[room.id] = room.name
         try:
@@ -213,7 +242,39 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
             log.warning("Weather Report: couldn't read #%s: %s", room.name, exc)
     if per_channel:
         stats.busiest = max(per_channel.items(), key=lambda item: item[1])
+    await add_voice_time(bot, guild, stats, start, end, excluded, roles)
     return stats
+
+
+async def add_voice_time(bot, guild, stats: Stats, start: datetime, end: datetime, excluded: set[int], roles) -> None:
+    """Time people spent in voice yesterday, from the stays the voice tracker logged. The total, the people and the
+    busiest voice channel only count public voice channels that aren't left out; watches count theirs anyway."""
+    now = datetime.now(timezone.utc)
+    per_voice: dict[int, float] = {}
+    people: set[int] = set()
+    for stay in await bot.db.voice_sessions_between(guild.id, utc_iso(start), utc_iso(end)):
+        channel = guild.get_channel(stay["channel_id"])
+        if channel is None or not is_voice(channel) or is_hidden(channel):
+            continue
+        began = max(datetime.fromisoformat(stay["started_at"]), start)
+        ended = min(datetime.fromisoformat(stay["ended_at"]) if stay["ended_at"] else now, end)
+        seconds = (ended - began).total_seconds()
+        if seconds <= 0:
+            continue
+        ids = room_ids(channel, None)
+        for watch in stats.watches:
+            if watch.target_id in ids:
+                watch.voice_seconds += int(seconds)
+        if ids & excluded or not is_public(channel, roles):
+            continue
+        per_voice[channel.id] = per_voice.get(channel.id, 0) + seconds
+        people.add(stay["user_id"])
+        stats.channel_names[channel.id] = channel.name
+    stats.voice_seconds = int(sum(per_voice.values()))
+    stats.voice_people = len(people)
+    if per_voice:
+        channel_id, seconds = max(per_voice.items(), key=lambda item: item[1])
+        stats.voice_busiest = (channel_id, int(seconds))
 
 
 async def make_report(bot, guild: discord.Guild, settings, now: Optional[datetime] = None, test: bool = False
@@ -280,6 +341,9 @@ class WeatherReport(commands.Cog):
         if channel is None or not can_post(channel):
             log.warning("Weather Report: can't post in channel %s of %s", channel_id, guild.id)
             return "I can't post in that channel. I need View Channel, Send Messages and Embed Links there."
+        if not test:
+            cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=30)
+            await self.bot.db.prune_voice(utc_iso(cutoff))   # stays are only needed for a day's report
         embed = await make_report(self.bot, guild, settings, now=now, test=test)
         if embed is None:
             if test:
