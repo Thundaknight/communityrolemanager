@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -329,9 +329,7 @@ _SCHEMA_V16 = "ALTER TABLE ladder ADD COLUMN inactive_since TEXT;"
 _SCHEMA_V17 = "ALTER TABLE ladder ADD COLUMN demoted_at TEXT;"
 
 # v18: the daily Weather Report. `weather` holds one row of settings per Discord server; `thresholds` are the
-# message counts (comma separated, rising) where the activity reading turns warmer; `excluded` is a JSON list of
-# extra channel or category ids left out of the overall count. `weather_watches` are the channels or categories
-# that get their own line (pictures, videos and links, or messages). `roster_changes` keeps
+# message counts (comma separated, rising) where the activity reading turns warmer. `roster_changes` keeps
 # how many characters joined and left each guild in game at the last daily roster check, and on which day
 # (Pacific), so the report can say so without repeating the check.
 _SCHEMA_V18 = """
@@ -339,16 +337,10 @@ CREATE TABLE weather (
     server_id         INTEGER PRIMARY KEY,
     enabled           INTEGER NOT NULL DEFAULT 0,
     channel_id        INTEGER,
+    garden_channel_id INTEGER,
+    videos_channel_id INTEGER,
     ai_quips          INTEGER NOT NULL DEFAULT 1,
-    thresholds        TEXT    NOT NULL DEFAULT '25,100,300,750',
-    excluded          TEXT    NOT NULL DEFAULT '[]'
-);
-CREATE TABLE weather_watches (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    server_id INTEGER NOT NULL,
-    target_id INTEGER NOT NULL,
-    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages')),
-    UNIQUE (server_id, target_id, kind)
+    thresholds        TEXT    NOT NULL DEFAULT '25,100,300,750'
 );
 CREATE TABLE roster_changes (
     guild_id   INTEGER PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,
@@ -358,10 +350,28 @@ CREATE TABLE roster_changes (
 );
 """
 
+# v19: watched channels and categories replace the single Garden and videos channels, which become the first
+# watches (their columns stay, unused: dropping a column needs a newer SQLite than some images have).
+# `weather.excluded` is a JSON list of extra channel or category ids left out of the overall count.
+_SCHEMA_V19 = """
+CREATE TABLE weather_watches (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages')),
+    UNIQUE (server_id, target_id, kind)
+);
+INSERT INTO weather_watches (server_id, target_id, kind)
+    SELECT server_id, garden_channel_id, 'pictures' FROM weather WHERE garden_channel_id IS NOT NULL;
+INSERT INTO weather_watches (server_id, target_id, kind)
+    SELECT server_id, videos_channel_id, 'videos' FROM weather WHERE videos_channel_id IS NOT NULL;
+ALTER TABLE weather ADD COLUMN excluded TEXT NOT NULL DEFAULT '[]';
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {

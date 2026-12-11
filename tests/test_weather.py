@@ -546,3 +546,28 @@ def test_plain_turns_mentions_into_names():
     g = SimpleNamespace(get_channel=lambda i: SimpleNamespace(name="general") if i == 1 else None,
                         get_role=lambda i: SimpleNamespace(name="Officer"), get_member=lambda i: None)
     assert plain("**Hi** <#1> <@&2> <#9> `x`", g) == "Hi #general @Officer #9 x"
+
+
+def test_upgrade_from_the_first_weather_report(tmp_path):
+    """A database made by the first Weather Report (v18: one Garden and one videos channel) gets the watch table,
+    its two channels as watches, and the exclude list."""
+    import aiosqlite
+    from bot.db import MIGRATIONS, Database
+
+    async def go():
+        path = str(tmp_path / "bot.db")
+        async with aiosqlite.connect(path) as conn:
+            for version in range(1, 19):
+                await conn.executescript(MIGRATIONS[version])
+                await conn.execute(f"PRAGMA user_version = {version}")
+            await conn.execute("INSERT INTO weather (server_id, enabled, channel_id, garden_channel_id, videos_channel_id) "
+                               "VALUES (?, 1, 501, 503, 504)", (SERVER,))
+            await conn.commit()
+        db = await Database.open(path)
+        assert [(w["target_id"], w["kind"]) for w in await db.list_watches(SERVER)] == [(503, "pictures"), (504, "videos")]
+        w = await db.get_weather(SERVER)
+        assert (w["enabled"], w["channel_id"], w["excluded"]) == (1, 501, "[]")
+        await db.set_weather(SERVER, excluded="[502]")
+        assert (await db.get_weather(SERVER))["excluded"] == "[502]"
+        await db.close()
+    run(go())

@@ -620,8 +620,8 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 - Setup: **switch on Message Content Intent** in the developer portal (Bot → Privileged Gateway Intents)
   **before** deploying, or the bot can't connect. Add `GEMINI_API_KEY=` (and optionally `GEMINI_MODEL`,
   `ROSTER_CHECK_TIME`, `WEATHER_REPORT_TIME`) to `.env`; remove `ROSTER_CHECK_HOUR_UTC`. `tzdata` must be
-  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to version 18 (runs
-  automatically). Rebuild the container.
+  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to versions 18 and 19 (runs
+  automatically; a Garden or videos channel saved before watches existed becomes a watch). Rebuild the container.
 
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and
