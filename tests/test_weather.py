@@ -504,7 +504,7 @@ def test_settings_page_access_and_tabs(monkeypatch):
         assert (await client.get(f"/settings/{SERVER}")).status == 403
         await client.close()
         client, csrf = await logged_in(env, env.admin.id)
-        assert f'/settings/{SERVER}">Settings' in await (await client.get("/")).text()
+        assert f'/settings/{SERVER}">Server settings' in await (await client.get("/")).text()
         text = await (await client.get(f"/settings/{SERVER}")).text()
         assert 'class="tabs"' in text and "Audit log channel" in text and "Weather Report" in text
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()

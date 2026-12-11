@@ -189,3 +189,35 @@ def test_discord_administrators_get_in():
         assert await web.can_use_web(env.bot, admin) and not await web.can_use_web(env.bot, plain)
         assert not await web.can_use_web(env.bot, None)
     run(go())
+
+
+def test_audit_log_tab(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        app, client = await client_for(env, cog, user=ann.id)
+        await log_in(client)
+        assert (await client.get(f"/settings/{SERVER}?tab=audit")).status == 403          # not an admin
+        await client.close()
+
+        app, client = await client_for(env, cog, user=env.admin.id)
+        await log_in(client)
+        text = await (await client.get(f"/settings/{SERVER}?tab=audit")).text()
+        assert "Audit log" in text and 'id="audit"' in text and 'class="search"' in text
+        await env.db.add_audit(SERVER, env.admin.id, "Alt added", "<@70>", "Wardens: Dee\nsecond <b>line</b>")
+        await env.db.add_audit(SERVER, None, "Event ended automatically", "Raid night", "")
+        await env.db.add_audit(999, env.admin.id, "Other server entry")
+        text = await (await client.get(f"/settings/{SERVER}?tab=audit")).text()
+        assert "Alt added" in text and "Event ended automatically" in text and "the bot" in text
+        assert "Other server entry" not in text
+        assert "@Nick70" in text or "@name" in text or "<@70>" not in text                        # mention shown as a name
+        assert "second &lt;b&gt;line&lt;/b&gt;" in text and "<b>line</b>" not in text         # escaped
+        assert text.index("<td data-sort=\"Event ended automatically\">") < text.index("<td data-sort=\"Alt added\">")              # newest first
+        text = await (await client.get(f"/settings/{SERVER}?tab=audit&action=Alt+added")).text()
+        assert "Alt added" in text and "Raid night" not in text
+        for i in range(60):
+            await env.db.add_audit(SERVER, env.admin.id, "Bulk", f"n{i}")
+        text = await (await client.get(f"/settings/{SERVER}?tab=audit&page=2")).text()
+        assert "Page 2 of 2" in text and "Newer" in text and "Older" not in text
+        assert (await client.get(f"/settings/{SERVER}?tab=audit&page=x")).status == 200
+        await client.close()
+    run(go())

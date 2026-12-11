@@ -519,6 +519,10 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
     member role, and a channel that is set can be changed but not cleared. Picking another panel channel
     posts a new Join/Leave panel there and deletes the old one. Pending applications stay where they were
     posted; new ones go to the new applications channel.
+  - **Audit log:** every action the bot records for the server, newest first: when (Pacific), action, who, target
+    and details, the same entries the audit channel in Discord shows. They are kept in the database whether or
+    not an audit channel is set. 50 per page (**Newer** / **Older**), a filter by action, and the usual search and
+    column sorting for the page shown. Also linked from each server's heading on the Guilds page. Read only.
   - Every change goes to the audit log, marked "(via the web page)".
 - **Guilds:** every guild of each server you can manage, with each registered player's Discord name,
   in-game name and alts. Every table has a search box and sorts by any column when its header is clicked.
@@ -620,6 +624,15 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-11 (web page redesign and Audit log)
+- The [officer web page](#officer-web-page) has a new look ("Polar Night": deep navy, faint aurora, mint for
+  actions and positive states, violet for inactive, rose for removing). Guilds are cards, roster status is a
+  coloured tag. Headings and text use the Sora and Hanken Grotesk fonts from Google Fonts (the page falls back
+  to the system font if they can't load). No new commands, `.env` values or dependencies.
+- New **Audit log** tab under Settings (read only): the bot's audit entries as a table, newest first, with an
+  action filter and paging. Linked from each server's heading on the Guilds page.
+- Setup: rebuild the container (`docker compose up -d --build`) so the page picks up the change.
 
 ### 2026-12-10 (Weather Report and Settings page)
 - New daily [Weather Report](#weather-report) at 8:30 Pacific: an activity temperature (busier is warmer, a very

@@ -228,7 +228,7 @@ Bot admins and server administrators can log in with Discord at `WEB_BASE_URL` t
 and mark characters inactive. Set `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` and
 `WEB_SESSION_SECRET` in `.env`, add `<WEB_BASE_URL>/callback` as an OAuth2 redirect, and proxy port 8094.
 Its **Settings** tabs change server settings, each guild's roles and channels (including moving its Join/Leave
-panel) and the Weather Report. See [Officer web page](BOT_GUIDE.md#officer-web-page) in the guide.
+panel) and the Weather Report, and its **Audit log** tab shows the same entries as the audit channel. See [Officer web page](BOT_GUIDE.md#officer-web-page) in the guide.
 
 ## Weather Report
 

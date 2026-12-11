@@ -1223,3 +1223,20 @@ class Database:
         return await self._all(
             "SELECT * FROM audit_log WHERE server_id = ? ORDER BY id DESC LIMIT ?", (server_id, limit)
         )
+
+    async def audit_page(self, server_id: int, limit: int, offset: int = 0, action: Optional[str] = None) -> list[aiosqlite.Row]:
+        """A page of the audit log, newest first, optionally only one action."""
+        return await self._all(
+            "SELECT * FROM audit_log WHERE server_id = ? AND (? IS NULL OR action = ?) ORDER BY id DESC LIMIT ? OFFSET ?",
+            (server_id, action, action, limit, offset),
+        )
+
+    async def audit_count(self, server_id: int, action: Optional[str] = None) -> int:
+        row = await self._one(
+            "SELECT COUNT(*) FROM audit_log WHERE server_id = ? AND (? IS NULL OR action = ?)", (server_id, action, action)
+        )
+        return row[0]
+
+    async def audit_actions(self, server_id: int) -> list[str]:
+        rows = await self._all("SELECT DISTINCT action FROM audit_log WHERE server_id = ? ORDER BY action", (server_id,))
+        return [r[0] for r in rows]
