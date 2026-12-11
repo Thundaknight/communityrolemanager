@@ -127,12 +127,15 @@ class WatchCount:
 
     @property
     def busiest(self) -> Optional[int]:
-        """The category's channel with the most, if exactly one has the most."""
-        if not self.is_category or not self.per_channel:
+        """The channel or thread with the most, if exactly one has the most. For a watched channel only when one of
+        its threads leads (naming the channel itself would say nothing)."""
+        if not self.per_channel:
             return None
         top = max(self.per_channel.values())
         leaders = [cid for cid, n in self.per_channel.items() if n == top]
-        return leaders[0] if top and len(leaders) == 1 else None
+        if not top or len(leaders) != 1 or (not self.is_category and leaders[0] == self.target_id):
+            return None
+        return leaders[0]
 
 
 @dataclass
@@ -182,7 +185,7 @@ def watch_line(n: int, watch: WatchCount) -> Line:
         emoji, one, many = WATCH_TEXT[watch.kind]
         text = f"{emoji} **{watch.count}** {one if watch.count == 1 else many} in {where}"
     if watch.busiest is not None:
-        text += f" (most in <#{watch.busiest}>)"
+        text += f" (most active: <#{watch.busiest}>)"
     return Line(f"watch{n}", text, watch.count)
 
 

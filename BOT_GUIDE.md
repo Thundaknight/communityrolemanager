@@ -455,19 +455,25 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 
 | Line | Counts |
 | --- | --- |
-| 🌡️ Activity reading | Messages from people in every text channel the bot can read, except staff channels (see below). The busier the day, the warmer: 🥶 Deep freeze (−35 to −25°C), ❄️ Frigid (−25 to −15°C), 🌨️ Crisp (−15 to −5°C), ☁️ Mild (−5 to +2°C), ☀️ Thaw (+2 to +5°C). The temperature slides within each step as the count climbs; Thaw tops out at +5°C at twice the last count. The four message counts where it moves up a step are set on the Settings page (default 25, 100, 300, 750). |
+| 🌡️ Activity reading | Messages from people in every text channel, thread and forum post the bot can read, except staff channels (see below). The busier the day, the warmer: 🥶 Deep freeze (−35 to −25°C), ❄️ Frigid (−25 to −15°C), 🌨️ Crisp (−15 to −5°C), ☁️ Mild (−5 to +2°C), ☀️ Thaw (+2 to +5°C). The temperature slides within each step as the count climbs; Thaw tops out at +5°C at twice the last count. The four message counts where it moves up a step are set on the Settings page (default 25, 100, 300, 750). |
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
-| 📸 🎬 💬 Watched channels | A channel or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. Every text channel in a category counts (channels added later too). Parts with nothing are left out. Watches are counted even in private or left-out channels. |
+| 📸 🎬 💬 Watched channels | A channel, a thread, a forum or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. A channel or forum includes its threads and posts, and a category every channel, thread and forum post in it (ones added later too). A watched channel whose busiest spot was one of its threads adds "(most active: Raids)"; a category's "most active" can be a thread. Parts with nothing are left out. Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
 
 - A line with nothing to report is left out; on a day with nothing at all, nothing is posted.
 - **Left out of the overall count:** each guild's officer and applications channels, the audit log channel,
-  and anything added to the exclude list on the Settings page (a channel, or a category for all its channels).
+  and anything added to the exclude list on the Settings page (a channel, thread, forum, or a category for all its
+  channels). Leaving out a channel, forum or category leaves out its threads too.
 - Staff channels are never named: the busiest channel and most reacted message only come from channels
-  @everyone can see. Bot posts, system messages and thread posts aren't counted.
+  @everyone can see (a thread or forum post when its channel is, unless it is a private thread). Bot posts and
+  system messages aren't counted.
+- **Threads and forum posts** count as channels of their own: one can be the busiest channel, hold the most reacted
+  message, or be named as a category's most active. Open threads and ones that archived since yesterday are both
+  read. Public threads need the same View Channel and Read Message History as their channel; private threads also
+  need **Manage Threads** on the bot's role (or the bot added to the thread), otherwise they're skipped.
 - The post never pings anyone.
 - **Quips:** the lines are plain facts. The only flavour text is an opener, one quip about the day as a whole
   (matching the temperature: still and cold when quiet, warm and lively when busy) and a sign-off. With
@@ -614,8 +620,9 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
   roster changes, watched channels or categories (images, videos and links, or messages; a category names its
   busiest channel), busiest channel and most reacted message, as a snowy
   forecast with quips (written fresh by Gemini when `GEMINI_API_KEY` is set). Off until turned on in Settings.
-  The overall count covers every readable channel except officer and applications channels, the audit log and
-  an exclude list.
+  The overall count covers every readable channel, thread and forum post (each thread or post as a channel of its
+  own) except officer and applications channels, the audit log and an exclude list. Watches and the exclude list can
+  name a channel, thread, forum or category. For private threads give the bot's role Manage Threads.
 - New **Settings** on the [officer web page](#officer-web-page), in tabs: server settings (audit log, stats
   channel, admin role), the Weather Report options and a test button, and each guild's roles and channels,
   including moving its Join/Leave panel. Same rules as the slash commands; every change is audit-logged.

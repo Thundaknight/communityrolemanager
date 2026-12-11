@@ -43,7 +43,7 @@ from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
 from .level60 import entry_key
-from .cogs.weather import is_category, is_hidden, parse_ids
+from .cogs.weather import is_category, is_forum, is_hidden, is_thread, lookup, parse_ids
 from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
@@ -883,8 +883,10 @@ class WebApp:
         kinds = "".join(f'<option value="{k}">{e(v)}</option>' for k, v in WATCH_LABELS.items())
         return (
             "<h2>Watched channels</h2>"
-            '<p class="muted">Each gets its own line in the report, named after the channel or category. For a category, '
-            "every text channel in it is counted (channels added later too), and the busiest one is named.</p>"
+            '<p class="muted">Each gets its own line in the report, named after the channel, thread, forum or category. '
+            "A channel or forum includes its threads and posts; a category includes every channel, thread and forum post "
+            "in it (ones added later too), and names the most active one. Threads listed here are the open ones; a watch on "
+            "a thread keeps working after it archives.</p>"
             "<table><tr><th>Channel or category</th><th>Counts</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/watch">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
@@ -924,11 +926,11 @@ class WebApp:
         )
 
     def _target(self, server, form):
-        """The channel or category picked in a watch or exclude form."""
+        """The channel, thread, forum or category picked in a watch or exclude form."""
         value = str(form.get("target", "")).strip()
-        target = server.get_channel(int(value)) if value.isdigit() else None
-        if target is None or not (
-                target in getattr(server, "text_channels", []) or target in getattr(server, "categories", [])):
+        target = lookup(server, int(value)) if value.isdigit() else None
+        if target is None or not any(target in getattr(server, attr, [])
+                                     for attr in ("text_channels", "categories", "forums", "threads")):
             raise BotError("Pick a channel or category first.")
         return target
 
@@ -959,7 +961,8 @@ class WebApp:
             warnings.append(f"The bot can't see {name} yet, so it counts nothing until its role is given View Channel "
                             "and Read Message History there.")
         else:
-            inside = target.text_channels if target in getattr(server, "categories", []) else [target]
+            inside = (list(target.text_channels) + list(getattr(target, "forums", []))
+                      if target in getattr(server, "categories", []) else [target])
             unseen = sum(1 for c in inside if is_hidden(c))
             if unseen:
                 warnings.append(f"The bot can't see {unseen} channel{'s' if unseen != 1 else ''} in {name}; "
@@ -1152,13 +1155,23 @@ def describe_weather(server, key: str, value) -> str:
 
 
 def describe_target(server, target_id: int) -> str:
-    """"📁 Glacial Garden" for a category, "#general-chat" for a channel."""
-    target = server.get_channel(target_id)
+    """"📁 Glacial Garden" for a category, "💬 lfg (forum)" for a forum, "#swgoh › Raids" for a thread,
+    "#general-chat" for a channel."""
+    target = lookup(server, target_id)
     if target is None:
-        return f"missing ({target_id})"
+        return f"thread or channel …{str(target_id)[-4:]} (archived or deleted)"
     if is_hidden(target):
         return hidden_label(target)
-    return f"📁 {target.name}" if is_category(target) else f"#{target.name}"
+    if is_category(target):
+        return f"📁 {target.name}"
+    if is_forum(target):
+        return f"💬 {target.name} (forum)"
+    if is_thread(target):
+        parent = getattr(target, "parent", None)
+        if parent is None:
+            return f"› {target.name}"
+        return f"{'💬 ' if is_forum(parent) else '#'}{parent.name} › {target.name}"
+    return f"#{target.name}"
 
 
 def readable(channel, me) -> bool:
@@ -1173,11 +1186,23 @@ def hidden_label(channel) -> str:
 
 
 def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
-    """Categories first, then text channels. Ones the bot can't see only with `show_hidden`."""
+    """For watches and exclusions: categories first, then forums, then text channels each followed by its open
+    threads. Ones the bot can't see only with `show_hidden`."""
     categories = sorted((c for c in getattr(server, "categories", []) if show_hidden or not is_hidden(c)),
                         key=lambda c: c.position)
-    return ([(c.id, hidden_label(c) if is_hidden(c) else f"📁 {c.name} (category)") for c in categories]
-            + channel_options(server, show_hidden))
+    out = [(c.id, hidden_label(c) if is_hidden(c) else f"📁 {c.name} (category)") for c in categories]
+    threads: dict[int, list] = {}
+    for t in getattr(server, "threads", []):
+        if show_hidden or not is_hidden(t):
+            threads.setdefault(t.parent_id, []).append(t)
+    forums = sorted((f for f in getattr(server, "forums", []) if show_hidden or not is_hidden(f)), key=lambda f: f.position)
+    for forum in forums:
+        out.append((forum.id, hidden_label(forum) if is_hidden(forum) else f"💬 {forum.name} (forum)"))
+        out += [(t.id, f"\u00a0\u00a0\u00a0› {t.name}") for t in sorted(threads.get(forum.id, []), key=lambda t: t.name.casefold())]
+    for channel_id, label in channel_options(server, show_hidden):
+        out.append((channel_id, label))
+        out += [(t.id, f"\u00a0\u00a0\u00a0› {t.name}") for t in sorted(threads.get(channel_id, []), key=lambda t: t.name.casefold())]
+    return out
 
 
 def channel_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:

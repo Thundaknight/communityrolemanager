@@ -43,7 +43,9 @@ class Text(FakeChannel):
     def __init__(self, guild, id, name, public=True, messages=(), readable=True):
         super().__init__(id)
         self.guild, self.name, self.public, self.readable = guild, name, public, readable
-        self.position, self.category = id, None
+        self.position, self.category, self.category_id = id, None, None
+        self.type = discord.ChannelType.text
+        self.archived = []          # archived threads, newest first
         self.history_messages = list(messages)
         guild.channels[id] = self
         guild.text_channels.append(self)
@@ -61,9 +63,39 @@ class Text(FakeChannel):
                     yield m
         return gen()
 
+    def archived_threads(self, limit=None, private=False):
+        async def gen():
+            for t in self.archived:
+                if (t.type == discord.ChannelType.private_thread) == private:
+                    yield t
+        return gen()
+
+
+class Thread(FakeChannel):
+    """A thread (or forum post) under `parent`; open unless `archived_at` is given."""
+
+    def __init__(self, parent, id, name, messages=(), archived_at=None, private=False):
+        super().__init__(id)
+        self.guild, self.name, self.parent, self.parent_id = parent.guild, name, parent, parent.id
+        self.type = discord.ChannelType.private_thread if private else discord.ChannelType.public_thread
+        self.archive_timestamp, self.history_messages = archived_at, list(messages)
+        self.category_id = None
+        parent.guild.channels[id] = self       # so the page can look it up by id
+        if archived_at is None:
+            parent.guild.threads.append(self)
+        else:
+            parent.archived.append(self)
+
+    def permissions_for(self, who):
+        return self.parent.permissions_for(who)
+
+    history = Text.history
+
 
 def category(guild, id, name, channels):
     cat = SimpleNamespace(id=id, name=name, type=discord.ChannelType.category, text_channels=list(channels), position=0)
+    for channel in channels:
+        channel.category_id = id
     guild.channels[id] = cat
     guild.categories.append(cat)
     return cat
@@ -75,7 +107,7 @@ def weather_env():
     g.name = "Arctic Academy"
     g.text_channels = []
     g.default_role = SimpleNamespace(id=SERVER)
-    g.categories = []
+    g.categories, g.threads, g.forums = [], [], []
     return env
 
 
@@ -144,6 +176,10 @@ def test_lines_leave_out_empty_numbers():
     single = weather.WatchCount("all", 6, "music", count=1, parts={"pictures": 0, "videos": 1, "messages": 1})
     assert weather.build_lines(weather.Stats(watches=[single]))[0].text == \
         "❄️ <#6>: 🎬 **1** video or link · 💬 **1** message"
+    chan = weather.WatchCount("messages", 10, "swgoh", False, 7, {10: 3, 11: 4})
+    assert weather.build_lines(weather.Stats(watches=[chan]))[0].text == "💬 **7** messages in <#10> (most active: <#11>)"
+    chan.per_channel = {10: 5, 11: 2}                                       # the channel itself leads: not named
+    assert weather.build_lines(weather.Stats(watches=[chan]))[0].text == "💬 **7** messages in <#10>"
     one = weather.WatchCount("videos", 6, "music", count=1)
     assert weather.build_lines(weather.Stats(watches=[one]))[0].text == "🎬 **1** video shared in <#6>"
 
@@ -252,6 +288,12 @@ async def report_world():
     Text(g, 505, "locked", messages=[msg()] * 9, readable=False)
     hidden = Text(g, 507, "___hidden___", messages=[msg()] * 5)          # Discord hides it from the bot
     hidden.flags = SimpleNamespace(value=1 << 17)
+    # Threads count as channels of their own: an open one under general, one in the Garden that archived
+    # yesterday, one that archived days ago (never read), and a private one (counted, never named).
+    Thread(general, 801, "Raids", messages=[msg(mid=81, reactions=9), msg(), msg(), msg()])
+    Thread(snaps, 802, "TB", messages=[msg(files=("e.png",))], archived_at=YESTERDAY)
+    Thread(snaps, 803, "Old", messages=[msg()] * 7, archived_at=YESTERDAY - datetime.timedelta(days=3))
+    Thread(general, 804, "Officers only", messages=[msg(reactions=20), msg()], private=True)
     await env.db.add_watch(SERVER, 700, "pictures")
     await env.db.add_watch(SERVER, 504, "videos")
     await env.db.add_watch(SERVER, 700, "all")
@@ -268,14 +310,16 @@ def test_gather_counts_everything_but_staff_channels():
         _, start, end = weather.report_window(NOW)
         stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
         assert stats.new_members == 2                               # bots, today and last week left out
-        # Every readable channel: general 3, staff 4, Garden 2 + 1, videos 1. Not the locked or the hidden one.
-        assert stats.messages == 3 + 4 + 3 + 1
-        assert stats.busiest == (501, 3)                            # staff (4) is private, so never named
-        assert stats.top_message == (f"https://discord.com/channels/{SERVER}/x/2", 5, 501)   # first of the tie
+        # Every readable channel and thread: general 3, staff 4, Garden 2 + 1, videos 1, threads Raids 4, TB 1 and
+        # the private one 2. Not the locked or hidden channel, nor the thread that archived days ago.
+        assert stats.messages == 3 + 4 + 3 + 1 + 4 + 1 + 2
+        assert stats.busiest == (801, 4)                            # a thread can be the busiest channel
+        assert stats.top_message == (f"https://discord.com/channels/{SERVER}/x/81", 9, 801)   # not the private thread's 20
         assert 502 not in stats.channel_names and 504 not in stats.channel_names
         garden, videos, everything = stats.watches
-        assert everything.parts == {"pictures": 4, "videos": 0, "messages": 3} and everything.busiest == 503
-        assert (garden.name, garden.is_category, garden.count, garden.busiest) == ("Glacial Garden", True, 4, 503)
+        assert everything.parts == {"pictures": 5, "videos": 0, "messages": 4} and everything.busiest == 503
+        assert (garden.name, garden.is_category, garden.count, garden.busiest) == ("Glacial Garden", True, 5, 503)
+        assert garden.per_channel[802] == 1                          # the archived thread's image
         assert (videos.count, videos.is_category, videos.busiest) == (2, False, None)   # private, still watched
 
         # Officer and applications channels, the audit log and the exclude list are left out of the total,
@@ -287,8 +331,13 @@ def test_gather_counts_everything_but_staff_channels():
         await env.db.set_setting(SERVER, "audit_channel_id", 504)
         await env.db.set_weather(SERVER, excluded=json.dumps([700]))           # a category: all its channels
         stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
-        assert stats.messages == 3
-        assert [w.count for w in stats.watches] == [4, 2, 3]
+        assert stats.messages == 3 + 4 + 2                           # general and its two threads
+        assert [w.count for w in stats.watches] == [5, 2, 4]
+        # Excluding a channel takes its threads with it; a single thread can be excluded too.
+        await env.db.set_weather(SERVER, excluded=json.dumps([700, 801]))
+        assert (await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)).messages == 3 + 2
+        await env.db.set_weather(SERVER, excluded=json.dumps([700, 501]))
+        assert (await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)).messages == 0
     run(go())
 
 
@@ -304,7 +353,7 @@ def test_daily_post_and_test_post(monkeypatch):
         embed = kwargs["embed"]
         assert content is None and kwargs["allowed_mentions"].everyone is False and kwargs["allowed_mentions"].users is False
         assert embed.title == weather.TITLE and "Today is **Friday December 11th 2026**" in embed.description
-        assert "📂 **Glacial Garden**\n\u2003└ 📸 **4** images\n\u2003└ 💬 **3** messages\n\u2003└ most active: <#503>" in embed.description
+        assert "📂 **Glacial Garden**\n\u2003└ 📸 **5** images\n\u2003└ 💬 **4** messages\n\u2003└ most active: <#503>" in embed.description
         assert "🎬 **2** videos shared in <#504>" in embed.description
         # The facts stand on their own: one quip about the day, then the sign-off.
         rows = embed.description.split("\n")
@@ -316,6 +365,10 @@ def test_daily_post_and_test_post(monkeypatch):
         # A quiet day: nothing is posted.
         for ch in g.text_channels:
             ch.history_messages = []
+            for thread in ch.archived:
+                thread.history_messages = []
+        for thread in g.threads:
+            thread.history_messages = []
         server.members = []
         sent = len(general.sent)
         assert await cog.post(server, now=NOW) == "Nothing to report for yesterday."
@@ -381,6 +434,8 @@ async def settings_world():
         ch.public, ch.readable, ch.history_messages = False, True, []
         ch.permissions_for = Text.permissions_for.__get__(ch)
         ch.history = Text.history.__get__(ch)
+        ch.archived_threads = Text.archived_threads.__get__(ch)
+        ch.archived, ch.category_id, ch.type = [], None, discord.ChannelType.text
         g.text_channels.append(ch)
     Text(g, 600, "general-chat")
     garden = Text(g, 601, "glacial-garden")
@@ -482,6 +537,30 @@ def test_settings_save_server_and_weather():
 
 async def post_raw(client, csrf, path, **data):
     return await client.post(f"/settings/{SERVER}/weather/{path}", data={"csrf": csrf, **data})
+
+
+def test_settings_threads_and_forums():
+    async def go():
+        env, row, g, server = await settings_world()
+        Thread(g.channels[600], 801, "Raids")
+        forum = Text(g, 650, "lfg")
+        g.text_channels.remove(forum)
+        forum.type = discord.ChannelType.forum
+        g.forums.append(forum)
+        Thread(forum, 851, "Need a healer")
+        client, csrf = await logged_in(env, env.admin.id)
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
+        assert "💬 lfg (forum)</option>" in text and "› Need a healer</option>" in text and "› Raids</option>" in text
+        assert text.index("#general-chat") < text.index("› Raids")                       # listed under its channel
+        text = await (await post_raw(client, csrf, "watch", target="801", kind="messages")).text()
+        assert "Watching #general-chat › Raids: messages." in text
+        assert "Watching 💬 lfg (forum): all." in await (await post_raw(client, csrf, "watch", target="650", kind="all")).text()
+        assert "💬 lfg (forum) is now left out" in await (await post_raw(client, csrf, "exclude", target="650")).text()
+        assert "#general-chat › Need a healer" not in text
+        assert "💬 lfg › Need a healer is now left out" in await (await post_raw(client, csrf, "exclude", target="851")).text()
+        assert json.loads((await env.db.get_weather(SERVER))["excluded"]) == [650, 851]
+        await client.close()
+    run(go())
 
 
 def test_settings_watches_and_exclusions():

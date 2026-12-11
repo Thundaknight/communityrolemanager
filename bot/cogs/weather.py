@@ -1,7 +1,7 @@
 """The daily Weather Report: gathers yesterday's numbers and posts them at WEATHER_REPORT_TIME (08:30 Pacific).
 
-Messages are read from Discord when the report is made; nothing about them is stored. Every text channel the bot
-can read counts towards the activity reading, except each guild's officer and applications channels, the audit
+Messages are read from Discord when the report is made; nothing about them is stored. Every text channel, thread
+and forum post the bot can read counts towards the activity reading (each thread or post as a channel of its own), except each guild's officer and applications channels, the audit
 log channel and anything on the Settings page's exclude list. The busiest channel and most reacted message only
 come from channels everyone can see, so a staff channel is never named in a public post. Watched channels and
 categories (images, videos and links, or messages) are counted wherever they are.
@@ -56,24 +56,70 @@ def is_category(channel) -> bool:
     return getattr(channel, "type", None) == discord.ChannelType.category
 
 
-def channels_of(guild: discord.Guild, target_id: int) -> list:
-    """The text channels a channel or category id stands for (none if it is gone)."""
-    target = guild.get_channel(target_id)
-    if target is None or is_hidden(target):
-        return []
-    if is_category(target):
-        return [c for c in target.text_channels if not is_hidden(c)]
-    return [target] if target in guild.text_channels else []
+THREAD_TYPES = (discord.ChannelType.public_thread, discord.ChannelType.private_thread, discord.ChannelType.news_thread)
 
 
-async def excluded_channels(bot, guild: discord.Guild, settings) -> set[int]:
-    """Left out of the overall count: officer and applications channels, the audit log and the exclude list."""
-    out: set[int] = set()
+def is_forum(channel) -> bool:
+    return getattr(channel, "type", None) == discord.ChannelType.forum
+
+
+def is_thread(channel) -> bool:
+    return getattr(channel, "type", None) in THREAD_TYPES
+
+
+def lookup(guild, target_id: int):
+    """A channel, category, forum or (open) thread by id."""
+    get = getattr(guild, "get_channel_or_thread", None) or guild.get_channel
+    return get(target_id)
+
+
+def room_ids(room, parent) -> set[int]:
+    """The ids a watch or exclusion can name to cover this channel or thread: itself, its channel or forum,
+    and that one's category."""
+    top = parent or room
+    return {room.id, top.id, getattr(top, "category_id", None)} - {None}
+
+
+def readable(channel, me) -> bool:
+    perms = channel.permissions_for(me)
+    return bool(perms.view_channel and perms.read_message_history)
+
+
+async def list_rooms(guild: discord.Guild, start: datetime) -> list[tuple]:
+    """Every place people talk that the bot can see, as (channel or thread, its parent or None): text channels,
+    their threads, and forum posts (threads of a forum). Threads that archived since `start` are looked up too,
+    so a thread that was busy yesterday and went quiet overnight still counts."""
+    parents = [c for c in list(guild.text_channels) + list(getattr(guild, "forums", [])) if not is_hidden(c)]
+    open_threads = list(getattr(guild, "threads", []))
+    rooms: list[tuple] = []
+    for parent in parents:
+        if not is_forum(parent):
+            rooms.append((parent, None))
+        threads = {t.id: t for t in open_threads if t.parent_id == parent.id and not is_hidden(t)}
+        if readable(parent, guild.me):
+            # Private threads can only be listed with Manage Threads; forums have no private posts.
+            kinds = [{}] if is_forum(parent) else [{"private": False}] + (
+                [{"private": True}] if getattr(parent.permissions_for(guild.me), "manage_threads", False) else [])
+            for kind in kinds:
+                try:
+                    async for thread in parent.archived_threads(limit=None, **kind):
+                        stamp = getattr(thread, "archive_timestamp", None)
+                        if stamp is not None and stamp < start:
+                            break   # newest first: everything after this archived before yesterday
+                        threads.setdefault(thread.id, thread)
+                except discord.HTTPException as exc:
+                    log.warning("Weather Report: couldn't list archived threads in #%s: %s", parent.name, exc)
+        rooms += [(thread, parent) for thread in threads.values()]
+    return rooms
+
+
+async def excluded_ids(bot, guild: discord.Guild, settings) -> set[int]:
+    """Left out of the overall count: officer and applications channels, the audit log and the exclude list
+    (channels, threads, forums or categories; a channel, forum or category takes its threads with it)."""
+    out: set[int] = set(parse_ids(settings["excluded"]))
     for row in await bot.db.list_guilds(guild.id):
         out |= {row["officer_channel_id"], row["applications_channel_id"]}
     out.add((await bot.db.get_settings(guild.id))["audit_channel_id"])
-    for target_id in parse_ids(settings["excluded"]):
-        out |= {c.id for c in channels_of(guild, target_id)} | {target_id}
     out.discard(None)
     return out
 
@@ -95,46 +141,42 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
     for r in await bot.db.list_roster_changes(guild.id, end.date().isoformat()):
         stats.roster.append((f"{r['name']} ({r['game_name']})", r["arrivals"], r["departures"]))
 
-    # Which channels each watch covers.
-    watched: dict[int, list[WatchCount]] = {}
+    rooms = await list_rooms(guild, start)
+    by_id = {room.id: room for room, _ in rooms}
     for w in await bot.db.list_watches(guild.id):
-        target = guild.get_channel(w["target_id"])
-        channels = channels_of(guild, w["target_id"])
-        if target is None or not channels:
-            log.warning("Weather Report: watched channel or category %s is gone or has no text channels", w["target_id"])
+        target = lookup(guild, w["target_id"]) or by_id.get(w["target_id"])
+        if target is None or is_hidden(target):
+            log.warning("Weather Report: watched channel %s is gone or the bot can't see it", w["target_id"])
             continue
-        watch = WatchCount(w["kind"], w["target_id"], target.name, is_category(target))
-        stats.watches.append(watch)
-        for channel in channels:
-            watched.setdefault(channel.id, []).append(watch)
+        stats.watches.append(WatchCount(w["kind"], w["target_id"], target.name, is_category(target)))
 
-    excluded = await excluded_channels(bot, guild, settings)
+    excluded = await excluded_ids(bot, guild, settings)
     me, everyone = guild.me, guild.default_role
     per_channel: dict[int, int] = {}
-    for channel in guild.text_channels:
-        if is_hidden(channel):
-            continue   # the bot can't read it; the Settings page says how many there are
-        counted = channel.id not in excluded
-        if not (counted or channel.id in watched):
+    for room, parent in rooms:
+        ids = room_ids(room, parent)
+        counted = not (ids & excluded)
+        watches = [w for w in stats.watches if w.target_id in ids]
+        if not (counted or watches) or not readable(room, me):
             continue
-        mine = channel.permissions_for(me)
-        if not (mine.view_channel and mine.read_message_history):
-            continue
-        public = counted and channel.permissions_for(everyone).view_channel
+        # Threads and forum posts count as channels of their own. One is public when its channel is and it isn't
+        # a private thread.
+        top = parent or room
+        public = (counted and top.permissions_for(everyone).view_channel
+                  and getattr(room, "type", None) != discord.ChannelType.private_thread)
         if public:
-            stats.channel_names[channel.id] = channel.name
-        watches = watched.get(channel.id, [])
+            stats.channel_names[room.id] = room.name
         try:
-            async for message in channel.history(limit=None, after=start, before=end):
+            async for message in room.history(limit=None, after=start, before=end):
                 if message.author.bot or message.is_system():
                     continue
                 if counted:
                     stats.messages += 1
                 if public:
-                    per_channel[channel.id] = per_channel.get(channel.id, 0) + 1
+                    per_channel[room.id] = per_channel.get(room.id, 0) + 1
                     reactions = sum(r.count for r in message.reactions)
                     if reactions and (stats.top_message is None or reactions > stats.top_message[1]):
-                        stats.top_message = (message.jump_url, reactions, channel.id)
+                        stats.top_message = (message.jump_url, reactions, room.id)
                 for watch in watches:
                     if watch.kind == "all":
                         for kind, n in (("pictures", pictures_in(message)), ("videos", videos_in(message)), ("messages", 1)):
@@ -142,9 +184,9 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
                     n = {"pictures": pictures_in, "videos": videos_in}.get(watch.kind, lambda m: 1)(message)
                     if n:
                         watch.count += n
-                        watch.per_channel[channel.id] = watch.per_channel.get(channel.id, 0) + n
+                        watch.per_channel[room.id] = watch.per_channel.get(room.id, 0) + n
         except discord.HTTPException as exc:
-            log.warning("Weather Report: couldn't read #%s: %s", channel.name, exc)
+            log.warning("Weather Report: couldn't read #%s: %s", room.name, exc)
     if per_channel:
         stats.busiest = max(per_channel.items(), key=lambda item: item[1])
     return stats
