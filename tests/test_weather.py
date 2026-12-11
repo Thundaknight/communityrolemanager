@@ -552,6 +552,8 @@ def test_settings_threads_and_forums():
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "💬 lfg (forum)</option>" in text and "› Need a healer</option>" in text and "› Raids</option>" in text
         assert text.index("#general-chat") < text.index("› Raids")                       # listed under its channel
+        # The forum sits among the channels in the server's order (not in a group of its own at the top).
+        assert text.index("#glacial-garden") < text.index("💬 lfg (forum)") < text.index("› Need a healer")
         text = await (await post_raw(client, csrf, "watch", target="801", kind="messages")).text()
         assert "Watching #general-chat › Raids: messages." in text
         assert "Watching 💬 lfg (forum): all." in await (await post_raw(client, csrf, "watch", target="650", kind="all")).text()

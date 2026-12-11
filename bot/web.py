@@ -1188,8 +1188,9 @@ def hidden_label(channel) -> str:
 
 
 def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
-    """For watches and exclusions: categories first, then forums, then text channels each followed by its open
-    threads. Ones the bot can't see only with `show_hidden`."""
+    """For watches and exclusions: categories first, then text channels and forums together in the server's order
+    (each labelled with its category), each followed by its open threads or posts. Ones the bot can't see only
+    with `show_hidden`."""
     categories = sorted((c for c in getattr(server, "categories", []) if show_hidden or not is_hidden(c)),
                         key=lambda c: c.position)
     out = [(c.id, hidden_label(c) if is_hidden(c) else f"📁 {c.name} (category)") for c in categories]
@@ -1197,13 +1198,20 @@ def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
     for t in getattr(server, "threads", []):
         if show_hidden or not is_hidden(t):
             threads.setdefault(t.parent_id, []).append(t)
-    forums = sorted((f for f in getattr(server, "forums", []) if show_hidden or not is_hidden(f)), key=lambda f: f.position)
-    for forum in forums:
-        out.append((forum.id, hidden_label(forum) if is_hidden(forum) else f"💬 {forum.name} (forum)"))
-        out += [(t.id, f"\u00a0\u00a0\u00a0› {t.name}") for t in sorted(threads.get(forum.id, []), key=lambda t: t.name.casefold())]
-    for channel_id, label in channel_options(server, show_hidden):
-        out.append((channel_id, label))
-        out += [(t.id, f"\u00a0\u00a0\u00a0› {t.name}") for t in sorted(threads.get(channel_id, []), key=lambda t: t.name.casefold())]
+    places = [c for c in list(getattr(server, "text_channels", [])) + list(getattr(server, "forums", []))
+              if show_hidden or not is_hidden(c)]
+    places.sort(key=lambda c: (getattr(getattr(c, "category", None), "position", -1), c.position))
+    for c in places:
+        category = getattr(c, "category", None)
+        where = f"  ({category.name})" if category is not None and not is_hidden(category) else ""
+        if is_hidden(c):
+            label = hidden_label(c)
+        elif is_forum(c):
+            label = f"💬 {c.name} (forum)"
+        else:
+            label = f"#{c.name}"
+        out.append((c.id, label + where))
+        out += [(t.id, f"\u00a0\u00a0\u00a0› {t.name}") for t in sorted(threads.get(c.id, []), key=lambda t: t.name.casefold())]
     return out
 
 
