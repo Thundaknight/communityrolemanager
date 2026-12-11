@@ -1,12 +1,12 @@
 """The daily Weather Report: yesterday's activity, written up as a snowy forecast.
 
 Pure parts only (no Discord calls apart from building the embed), so they are easy to test: the day's time
-window, the activity temperature, the report lines, the built-in quips, and the optional Gemini call that
-writes fresh quips. Gathering the numbers and posting live in `bot/cogs/weather.py`.
+window, the activity temperature, the report lines, the built-in flavour text (an opener, one quip about the
+day and a sign-off), and the optional Gemini call that writes fresh ones. Gathering the numbers and posting live in `bot/cogs/weather.py`.
 
 Gemini only ever sees counts, channel names, the date and any holiday. It writes the flavour text; every
 number, name and link in the post comes from the bot. Whatever it sends back is cleaned (no mentions, no
-links, short lines), and if it fails in any way the built-in quips are used instead.
+links, no numbers, short lines), and if it fails in any way the built-in text is used instead.
 """
 from __future__ import annotations
 
@@ -117,12 +117,13 @@ def degrees(temperature: int) -> str:
 @dataclass
 class WatchCount:
     """One watched channel or category and what it counted yesterday."""
-    kind: str                         # "pictures", "videos" or "messages"
+    kind: str                         # "pictures", "videos", "messages" or "all"
     target_id: int
     name: str                         # the channel's or category's name
     is_category: bool = False
-    count: int = 0
-    per_channel: dict[int, int] = field(default_factory=dict)
+    count: int = 0                    # for "all": messages
+    per_channel: dict[int, int] = field(default_factory=dict)   # for "all": messages per channel
+    parts: dict[str, int] = field(default_factory=dict)         # "all" only: pictures, videos, messages
 
     @property
     def busiest(self) -> Optional[int]:
@@ -152,10 +153,9 @@ def plural(n: int, word: str, many: Optional[str] = None) -> str:
 
 @dataclass
 class Line:
-    key: str                     # unique in the report; Gemini's quip key
-    text: str                    # the fact, with the bot's own numbers and mentions
-    count: int                   # for picking a quip that fits the size of the number
-    quip_kind: Optional[str] = None   # which built-in quips fit, when not the key itself (watches)
+    key: str      # unique in the report ("activity", "watch1", ...)
+    text: str     # the fact, with the bot's own numbers and mentions
+    count: int    # the number behind it; for "activity", the temperature band
 
 
 WATCH_TEXT = {
@@ -165,13 +165,25 @@ WATCH_TEXT = {
 }
 
 
+ALL_TEXT = {
+    "pictures": ("📸", "picture", "pictures"),
+    "videos": ("🎬", "video or link", "videos and links"),
+    "messages": ("💬", "message", "messages"),
+}
+
+
 def watch_line(n: int, watch: WatchCount) -> Line:
-    emoji, one, many = WATCH_TEXT[watch.kind]
     where = f"**{watch.name}**" if watch.is_category else f"<#{watch.target_id}>"
-    text = f"{emoji} **{watch.count}** {one if watch.count == 1 else many} in {where}"
+    if watch.kind == "all":
+        parts = [f"{emoji} **{watch.parts[k]}** {one if watch.parts[k] == 1 else many}"
+                 for k, (emoji, one, many) in ALL_TEXT.items() if watch.parts.get(k)]
+        text = f"❄️ {where}: " + " · ".join(parts)
+    else:
+        emoji, one, many = WATCH_TEXT[watch.kind]
+        text = f"{emoji} **{watch.count}** {one if watch.count == 1 else many} in {where}"
     if watch.busiest is not None:
         text += f" (most in <#{watch.busiest}>)"
-    return Line(f"watch{n}", text, watch.count, quip_kind=watch.kind)
+    return Line(f"watch{n}", text, watch.count)
 
 
 def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> list[Line]:
@@ -209,47 +221,15 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
     return lines
 
 
-# ---- built-in quips --------------------------------------------------------------------------------
-# Each list: (smallest count it fits, text). The pick is random among those that fit, seeded by the date.
-# The activity quips go by band (its Line.count), one list per condition, quietest first.
-ACTIVITY_QUIPS: tuple[tuple[str, ...], ...] = (
+# ---- built-in flavour text -----------------------------------------------------------------------------
+# One quip about the day, by temperature band (quietest first), picked at random but the same all day.
+DAY_QUIPS: tuple[tuple[str, ...], ...] = (
     ("The Academy hibernated. Someone light a fire.", "Not a peep on the tundra. Even the penguins left."),
     ("A frosty, quiet day. Bundle up and say hello.", "Icicles forming on the keyboards."),
     ("A crisp, chatty day. Nice weather for it.", "Fresh tracks in the snow all over the server."),
     ("So much chatter the snow is melting.", "Warm enough to take the mittens off."),
     ("Sunscreen over snow boots today.", "Heatwave in the Arctic! The igloos are sweating."),
 )
-QUIPS: dict[str, list[tuple[int, str]]] = {
-    "new_members": [
-        (1, "Someone lend them a scarf."), (1, "Fresh footprints at the Academy gates."),
-        (5, "The igloo is getting crowded!"), (5, "A whole sled-load of newcomers."),
-    ],
-    "guild_joins": [
-        (1, "New frost badges handed out."), (1, "Welcome to the ranks, recruits."),
-        (5, "Enrolment is booming this season."),
-    ],
-    "roster": [
-        (1, "The snow drifts shift a little in game."), (1, "Some footprints in, some footprints out."),
-    ],
-    "pictures": [
-        (1, "A new frost-flower for the gallery."), (1, "Fresh snapshots for the gallery."),
-        (5, "The garden is in full winter bloom."),
-    ],
-    "videos": [
-        (1, "Put the kettle on and give them a listen."), (1, "Your watch-later list is shivering."),
-        (5, "Enough to see you through a whole snowstorm."),
-    ],
-    "messages": [
-        (1, "A few footprints in the fresh snow."), (1, "Somebody kept the fire going."),
-        (50, "A busy little igloo."), (50, "The snowball fight is still going."),
-    ],
-    "busiest": [
-        (0, "The warmest spot in the Arctic."), (0, "Everyone huddled around the fire there."),
-    ],
-    "top_message": [
-        (0, "This one froze the crowd."), (0, "Yesterday's coolest take."),
-    ],
-}
 OPENERS = (
     "Good morning, Arctic Academy! Grab a hot cocoa.",
     "Rise and shine, frostlings! ☕",
@@ -264,18 +244,13 @@ SIGNOFFS = ("Stay frosty. ❄️", "Bundle up, it's a big day out there.", "Keep
             "See you at the next snowfall.")
 
 
-def builtin_quips(lines: list[Line], today: date) -> dict[str, Any]:
-    rng = random.Random(today.toordinal())   # the same day always gives the same picks
-    quips = {}
-    for line in lines:
-        if line.key == "activity":
-            fitting = list(ACTIVITY_QUIPS[min(line.count, len(ACTIVITY_QUIPS) - 1)])
-        else:
-            fitting = [text for least, text in QUIPS.get(line.quip_kind or line.key, []) if line.count >= least]
-        if fitting:
-            quips[line.key] = rng.choice(fitting)
+def builtin_quips(lines: list[Line], today: date) -> dict[str, str]:
+    """{"opener", "summary", "signoff"}: the same day always gives the same picks."""
+    rng = random.Random(today.toordinal())
+    band = next((line.count for line in lines if line.key == "activity"), 0)
     opener = WEEKDAY_OPENERS.get(today.weekday()) or rng.choice(OPENERS)
-    return {"opener": opener, "signoff": rng.choice(SIGNOFFS), "quips": quips}
+    summary = rng.choice(DAY_QUIPS[min(band, len(DAY_QUIPS) - 1)])
+    return {"opener": opener, "summary": summary, "signoff": rng.choice(SIGNOFFS)}
 
 
 # ---- Gemini ---------------------------------------------------------------------------------------
@@ -313,11 +288,15 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
             facts["guild_joins"] = {label: n for label, n in stats.guild_joins}
         elif line.key == "roster":
             facts["roster"] = {label: {"joined": j, "left": l} for label, j, l in stats.roster}
-        elif line.quip_kind is not None:
+        elif line.key.startswith("watch"):
             watch = stats.watches[int(line.key.removeprefix("watch")) - 1]
-            facts[line.key] = {"counts": {"pictures": "pictures posted", "videos": "videos and links shared",
-                                          "messages": "messages"}[watch.kind],
-                               "where": watch.name, "count": watch.count}
+            if watch.kind == "all":
+                facts[line.key] = {"where": watch.name, "pictures": watch.parts.get("pictures", 0),
+                                   "videos_and_links": watch.parts.get("videos", 0), "messages": watch.parts.get("messages", 0)}
+            else:
+                facts[line.key] = {"counts": {"pictures": "pictures posted", "videos": "videos and links shared",
+                                              "messages": "messages"}[watch.kind],
+                                   "where": watch.name, "count": watch.count}
         else:
             facts[line.key] = line.count
     holiday = HOLIDAYS.get((today.month, today.day))
@@ -325,35 +304,35 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
 
 
 def prompt_for(lines: list[Line], stats: Stats, today: date, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> str:
-    keys = ", ".join(line.key for line in lines)
     return (
         "You write the flavour text for the 'Arctic Academy Weather Station', a daily morning post in a friendly "
         "gaming community's Discord. The community's theme is snow, frost and ice; the post is written as a "
-        "cheerful winter weather report about yesterday's activity.\n"
-        "Reply with JSON only, shaped {\"opener\": str, \"signoff\": str, \"quips\": {key: str}}.\n"
-        f"- quips: exactly one per key, for these keys: {keys}. Each under 120 characters, playful, on theme, "
-        "and it must fit the size of the number (small numbers get gentle quips, big numbers get excited ones).\n"
+        "cheerful winter weather report about yesterday's activity. The bot lists every number itself.\n"
+        "Reply with JSON only, shaped {\"opener\": str, \"summary\": str, \"signoff\": str}.\n"
         "- opener: one sentence greeting 'Arctic Academy' for the morning; mention the holiday if there is one.\n"
+        "- summary: one playful sentence under 140 characters about how the day felt overall, as winter weather. "
+        "It must fit the activity reading: a quiet day is cold and still, a busy day is warm and lively.\n"
         "- signoff: a short closing line.\n"
-        "- Never repeat the numbers, never invent facts, no names of people, no links, no @mentions, no hashtags.\n"
+        "- Use no digits or numbers at all, never invent facts, no names of people, no links, no @mentions, "
+        "no hashtags.\n"
         "Yesterday's numbers:\n" + json.dumps(facts_for_ai(lines, stats, today, thresholds))
     )
 
 
-def parse_ai(text: str, lines: list[Line]) -> Optional[dict[str, Any]]:
-    """The cleaned quips from Gemini's reply, or None if it isn't usable. Keys it skipped fall back later."""
+def parse_ai(text: str) -> Optional[dict[str, str]]:
+    """Gemini's cleaned opener, summary and sign-off, or None if the reply isn't usable. A part that is missing,
+    empty or contains a number is left blank, so the built-in text is used for it."""
     try:
         data = json.loads(text)
     except (TypeError, ValueError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("quips"), dict):
+    if not isinstance(data, dict):
         return None
-    quips = {}
-    for line in lines:
-        quip = clean(data["quips"].get(line.key))
-        if quip:
-            quips[line.key] = quip
-    return {"opener": clean(data.get("opener"), 200), "signoff": clean(data.get("signoff"), 120), "quips": quips}
+    out = {}
+    for key, limit in (("opener", 200), ("summary", QUIP_MAX), ("signoff", 120)):
+        value = clean(data.get(key), limit)
+        out[key] = "" if re.search(r"\d", value) else value
+    return out if any(out.values()) else None
 
 
 async def gemini_quips(lines: list[Line], stats: Stats, today: date, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS,
@@ -383,32 +362,23 @@ async def gemini_quips(lines: list[Line], stats: Stats, today: date, thresholds:
     finally:
         if own:
             await http.close()
-    result = parse_ai(text, lines)
+    result = parse_ai(text)
     if result is None:
         log.warning("Weather Report: Gemini's answer wasn't usable, using the built-in quips")
     return result
 
 
-def merge_quips(ai: Optional[dict[str, Any]], fallback: dict[str, Any]) -> dict[str, Any]:
+def merge_quips(ai: Optional[dict[str, str]], fallback: dict[str, str]) -> dict[str, str]:
     """Gemini's text where it gave some, the built-in text everywhere else."""
-    if not ai:
-        return fallback
-    return {
-        "opener": ai.get("opener") or fallback["opener"],
-        "signoff": ai.get("signoff") or fallback["signoff"],
-        "quips": {**fallback["quips"], **ai.get("quips", {})},
-    }
+    return {key: (ai or {}).get(key) or fallback[key] for key in ("opener", "summary", "signoff")}
 
 
 # ---- the post ----------------------------------------------------------------------------------------
 def build_embed(lines: list[Line], quips: dict[str, Any], today: date, yesterday: date, test: bool = False
                 ) -> discord.Embed:
     parts = [quips["opener"], f"Today is **{long_date(today)}**, and here's what happened yesterday!", ""]
-    for line in lines:
-        parts.append(line.text)
-        if quips["quips"].get(line.key):
-            parts.append(f"*{quips['quips'][line.key]}*")
-    parts += ["", quips["signoff"]]
+    parts += [line.text for line in lines]
+    parts += ["", f"*{quips['summary']}*", "", quips["signoff"]]
     embed = discord.Embed(title=TITLE, description="\n".join(parts)[:4000], colour=COLOUR)
     footer = f"Report for {yesterday:%A}, {yesterday:%B} {yesterday.day}"
     embed.set_footer(text=footer + (" · test, posted on request" if test else ""))

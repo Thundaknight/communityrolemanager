@@ -459,7 +459,7 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
-| 📸 🎬 💬 Watched channels | One line per watch: a channel or a whole category, counting **pictures** (image files), **videos and links** (any link, plus video files) or **messages**. Named after the channel or category; for a category every text channel in it counts (channels added later too) and the busiest one is named, e.g. "📸 **7** new pictures in **Glacial Garden** (most in #snowscapes)". Watches are counted even in private or left-out channels. |
+| 📸 🎬 💬 Watched channels | One line per watch: a channel or a whole category, counting **pictures** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three on one line ("❄️ **Glacial Garden**: 📸 **7** pictures · 💬 **40** messages"; parts with nothing are left out). Named after the channel or category; for a category every text channel in it counts (channels added later too) and the busiest one is named, e.g. "📸 **7** new pictures in **Glacial Garden** (most in #snowscapes)". Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
 
@@ -469,11 +469,12 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 - Staff channels are never named: the busiest channel and most reacted message only come from channels
   @everyone can see. Bot posts, system messages and thread posts aren't counted.
 - The post never pings anyone.
-- **Quips:** each line gets a short on-theme quip, plus an opener and a sign-off. With **AI quips** on and
-  `GEMINI_API_KEY` set, Gemini writes new ones every day. It is only sent the counts, channel names, the
-  date and any holiday (no usernames, no message text); the bot fills in every number and name itself and
-  strips mentions and links from what comes back. If Gemini fails or there is no key, the built-in quips
-  are used.
+- **Quips:** the lines are plain facts. The only flavour text is an opener, one quip about the day as a whole
+  (matching the temperature: still and cold when quiet, warm and lively when busy) and a sign-off. With
+  **AI quips** on and `GEMINI_API_KEY` set, Gemini writes them fresh every day. It is only sent the counts,
+  channel names, the date and any holiday (no usernames, no message text); the bot strips mentions, links and
+  markdown from what comes back, and throws out any part with a number in it, since the bot states every number
+  itself. If Gemini fails or there is no key, the built-in text is used.
 - **Send a test report now** on the Settings page posts yesterday's report in the audit log channel.
 - Needs the **Message Content Intent** (see [Discord setup](#create-the-application-once)), and View Channel
   and Read Message History in the channels it counts.
@@ -492,7 +493,7 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
     Server can change the admin role).
   - **Weather Report:** on/off, report channel, AI quips on/off, the activity thresholds, **Send a test
-    report now**, the **watched channels** (add a channel or category and what to count, or remove one), and
+    report now**, the **watched channels** (add a channel or category and what to count: Pictures, Videos and links, Messages or All; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
   - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
     welcome, officer and Join/Leave panel channels. Saving follows the same rules as `/guild roles` and

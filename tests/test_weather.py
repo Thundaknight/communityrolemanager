@@ -123,7 +123,6 @@ def test_lines_leave_out_empty_numbers():
     lines = weather.build_lines(stats)
     assert [l.key for l in lines] == ["activity", "new_members", "guild_joins", "roster", "watch1", "watch3", "watch4",
                                       "busiest", "top_message"]
-    assert [l.quip_kind for l in lines][4:7] == ["pictures", "messages", "messages"]
     text = "\n".join(l.text for l in lines)
     assert "🌨️ **-14°C, Crisp**: 120 messages" in text and "120 messages" in text
     assert "**1** new member joined" in text and "**2** players officially joined a guild: SNOW (STFC) 2" in text
@@ -132,19 +131,25 @@ def test_lines_leave_out_empty_numbers():
     assert "💬 **5** messages in **Glacial Garden** (most in <#1>)" in text
     assert "💬 **4** messages in **LFG**\n" in text
     assert "(4 reactions) in <#7>: [jump to it](https://x/1)" in text
+    every = weather.WatchCount("all", 700, "Glacial Garden", True, 40, {1: 30, 2: 10},
+                               {"pictures": 7, "videos": 0, "messages": 40})
+    line = weather.build_lines(weather.Stats(watches=[every]))[0]
+    assert line.text == "❄️ **Glacial Garden**: 📸 **7** pictures · 💬 **40** messages (most in <#1>)"   # no videos: left out
+    single = weather.WatchCount("all", 6, "music", count=1, parts={"pictures": 0, "videos": 1, "messages": 1})
+    assert weather.build_lines(weather.Stats(watches=[single]))[0].text == \
+        "❄️ <#6>: 🎬 **1** video or link · 💬 **1** message"
     one = weather.WatchCount("videos", 6, "music", count=1)
     assert weather.build_lines(weather.Stats(watches=[one]))[0].text == "🎬 **1** video shared in <#6>"
 
 
-def test_builtin_quips_fit_the_numbers_and_repeat_per_day():
+def test_builtin_text_fits_the_day_and_repeats_per_day():
     lines = [weather.Line("new_members", "x", 1), weather.Line("activity", "x", 4)]
     friday = datetime.date(2026, 12, 11)
     a, b = weather.builtin_quips(lines, friday), weather.builtin_quips(lines, friday)
-    assert a == b and a["opener"].startswith("It's Friday")
-    assert a["quips"]["new_members"] in [t for n, t in weather.QUIPS["new_members"] if n <= 1]
-    assert a["quips"]["activity"] in weather.ACTIVITY_QUIPS[4]                 # the Thaw quips for the top step
-    quiet = weather.builtin_quips([weather.Line("activity", "x", 0)], friday)
-    assert quiet["quips"]["activity"] in weather.ACTIVITY_QUIPS[0]
+    assert a == b and set(a) == {"opener", "summary", "signoff"} and a["opener"].startswith("It's Friday")
+    assert a["summary"] in weather.DAY_QUIPS[4]                                 # a Thaw quip for the top step
+    assert weather.builtin_quips([weather.Line("activity", "x", 0)], friday)["summary"] in weather.DAY_QUIPS[0]
+    assert weather.builtin_quips([weather.Line("new_members", "x", 1)], friday)["summary"] in weather.DAY_QUIPS[0]
     assert weather.builtin_quips(lines, datetime.date(2026, 12, 14))["opener"].startswith("Monday")
 
 
@@ -154,14 +159,13 @@ def test_ai_text_is_cleaned():
     assert "@" not in out and "http" not in out and "<" not in out and "*" not in out and "`" not in out
     assert len(out) <= weather.QUIP_MAX and out.endswith("…")
     assert weather.clean(None) == "" and weather.clean(42) == ""
-    lines = [weather.Line("pictures", "x", 3), weather.Line("busiest", "x", 9)]
-    assert weather.parse_ai("not json", lines) is None
-    assert weather.parse_ai('{"quips": "no"}', lines) is None
+    assert weather.parse_ai("not json") is None and weather.parse_ai("[1]") is None
+    assert weather.parse_ai('{"opener": "", "summary": 5}') is None
     parsed = weather.parse_ai(json.dumps({"opener": "Morning @here!", "signoff": "Bye",
-                                          "quips": {"pictures": "Bloom!", "extra": "ignored"}}), lines)
-    assert parsed == {"opener": "Morning here!", "signoff": "Bye", "quips": {"pictures": "Bloom!"}}
-    merged = weather.merge_quips(parsed, weather.builtin_quips(lines, datetime.date(2026, 12, 11)))
-    assert merged["quips"]["pictures"] == "Bloom!" and merged["quips"]["busiest"]      # gap filled
+                                          "summary": "The mercury sat at -23°C as 40 messages fell."}))
+    assert parsed == {"opener": "Morning here!", "summary": "", "signoff": "Bye"}     # numbers: thrown out
+    merged = weather.merge_quips(parsed, weather.builtin_quips([], datetime.date(2026, 12, 11)))
+    assert merged["opener"] == "Morning here!" and merged["summary"] in weather.DAY_QUIPS[0]   # gap filled
 
 
 def test_gemini_is_told_numbers_only():
@@ -206,9 +210,9 @@ def test_gemini_call_and_fallbacks(monkeypatch):
         assert await weather.gemini_quips(lines, stats, day, session=FakeHttp()) is None        # no key: no call
         monkeypatch.setenv("GEMINI_API_KEY", "k")
         monkeypatch.delenv("GEMINI_MODEL", raising=False)
-        answer = {"opener": "Brr!", "signoff": "Stay warm", "quips": {"activity": "Chilly chatter."}}
+        answer = {"opener": "Brr!", "signoff": "Stay warm", "summary": "Chilly chatter all round."}
         http = FakeHttp(body={"candidates": [{"content": {"parts": [{"text": json.dumps(answer)}]}}]})
-        assert (await weather.gemini_quips(lines, stats, day, session=http))["quips"] == {"activity": "Chilly chatter."}
+        assert await weather.gemini_quips(lines, stats, day, session=http) == answer
         url, body, headers = http.calls[0]
         assert "gemini-3.5-flash-lite:generateContent" in url and headers["x-goog-api-key"] == "k"
         assert "key=" not in url                                        # key in a header, not the address
@@ -242,6 +246,7 @@ async def report_world():
     Text(g, 505, "locked", messages=[msg()] * 9, readable=False)
     await env.db.add_watch(SERVER, 700, "pictures")
     await env.db.add_watch(SERVER, 504, "videos")
+    await env.db.add_watch(SERVER, 700, "all")
     env.bot.intents = SimpleNamespace(message_content=True)
     env.bot.get_cog = lambda name: None
     server = SimpleNamespace(**{**g.__dict__, "members": members, "get_channel": g.get_channel})
@@ -260,7 +265,8 @@ def test_gather_counts_everything_but_staff_channels():
         assert stats.busiest == (501, 3)                            # staff (4) is private, so never named
         assert stats.top_message == (f"https://discord.com/channels/{SERVER}/x/2", 5, 501)   # first of the tie
         assert 502 not in stats.channel_names and 504 not in stats.channel_names
-        garden, videos = stats.watches
+        garden, videos, everything = stats.watches
+        assert everything.parts == {"pictures": 4, "videos": 0, "messages": 3} and everything.busiest == 503
         assert (garden.name, garden.is_category, garden.count, garden.busiest) == ("Glacial Garden", True, 4, 503)
         assert (videos.count, videos.is_category, videos.busiest) == (2, False, None)   # private, still watched
 
@@ -274,7 +280,7 @@ def test_gather_counts_everything_but_staff_channels():
         await env.db.set_weather(SERVER, excluded=json.dumps([700]))           # a category: all its channels
         stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
         assert stats.messages == 3
-        assert [w.count for w in stats.watches] == [4, 2]
+        assert [w.count for w in stats.watches] == [4, 2, 3]
     run(go())
 
 
@@ -292,6 +298,12 @@ def test_daily_post_and_test_post(monkeypatch):
         assert embed.title == weather.TITLE and "Today is **Friday December 11th 2026**" in embed.description
         assert "📸 **4** new pictures in **Glacial Garden** (most in <#503>)" in embed.description
         assert "🎬 **2** videos shared in <#504>" in embed.description
+        assert "❄️ **Glacial Garden**: 📸 **4** pictures · 💬 **3** messages (most in <#503>)" in embed.description
+        # The facts stand on their own: one quip about the day, then the sign-off.
+        rows = embed.description.split("\n")
+        quips = [r for r in rows if r.startswith("*") and not r.startswith("**")]
+        assert len(quips) == 1 and quips[0][1:-1] in sum(weather.DAY_QUIPS, ())
+        assert rows[-3:] == [quips[0], "", rows[-1]] and rows[-1] in weather.SIGNOFFS
         assert "Report for Thursday, December 10" in embed.footer.text and embed.colour.value == 0x7FD3F7
 
         # A quiet day: nothing is posted.
@@ -474,8 +486,10 @@ def test_settings_watches_and_exclusions():
         assert "Watching 📁 Glacial Garden: pictures." in text
         assert "already counts pictures" in await (await post("watch", target="700", kind="pictures")).text()
         assert "Watching #general-chat: messages." in await (await post("watch", target="600", kind="messages")).text()
+        assert "Watching 📁 Glacial Garden: all." in await (await post("watch", target="700", kind="all")).text()
         watches = await env.db.list_watches(SERVER)
-        assert [(w["target_id"], w["kind"]) for w in watches] == [(700, "pictures"), (600, "messages")]
+        assert [(w["target_id"], w["kind"]) for w in watches] == [(700, "pictures"), (600, "messages"), (700, "all")]
+        assert '<option value="all">All</option>' in await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "📁 Glacial Garden</td><td>Pictures" in text
         text = await (await post("watch/remove", id=str(watches[1]["id"]))).text()

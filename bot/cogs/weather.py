@@ -125,6 +125,9 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
                     if reactions and (stats.top_message is None or reactions > stats.top_message[1]):
                         stats.top_message = (message.jump_url, reactions, channel.id)
                 for watch in watches:
+                    if watch.kind == "all":
+                        for kind, n in (("pictures", pictures_in(message)), ("videos", videos_in(message)), ("messages", 1)):
+                            watch.parts[kind] = watch.parts.get(kind, 0) + n
                     n = {"pictures": pictures_in, "videos": videos_in}.get(watch.kind, lambda m: 1)(message)
                     if n:
                         watch.count += n

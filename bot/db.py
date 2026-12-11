@@ -350,7 +350,7 @@ CREATE TABLE roster_changes (
 );
 """
 
-# v19: watched channels and categories replace the single Garden and videos channels, which become the first
+# v19: watched channels and categories (pictures, videos and links, messages, or all three) replace the single Garden and videos channels, which become the first
 # watches (their columns stay, unused: dropping a column needs a newer SQLite than some images have).
 # `weather.excluded` is a JSON list of extra channel or category ids left out of the overall count.
 _SCHEMA_V19 = """
@@ -358,7 +358,7 @@ CREATE TABLE weather_watches (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     server_id INTEGER NOT NULL,
     target_id INTEGER NOT NULL,
-    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages')),
+    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages', 'all')),
     UNIQUE (server_id, target_id, kind)
 );
 INSERT INTO weather_watches (server_id, target_id, kind)
@@ -377,7 +377,7 @@ MIGRATIONS = {
 WEATHER_DEFAULTS: dict[str, Any] = {
     "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
 }
-WATCH_KINDS = ("pictures", "videos", "messages")
+WATCH_KINDS = ("pictures", "videos", "messages", "all")
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {

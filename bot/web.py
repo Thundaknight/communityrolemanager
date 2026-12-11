@@ -1041,7 +1041,7 @@ CHANNEL_LABELS = {"applications_channel_id": "Applications", "welcome_channel_id
                   "officer_channel_id": "Officer"}
 WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "ai_quips": "AI quips",
                   "thresholds": "Activity thresholds"}
-WATCH_LABELS = {"pictures": "Pictures", "videos": "Videos and links", "messages": "Messages"}
+WATCH_LABELS = {"pictures": "Pictures", "videos": "Videos and links", "messages": "Messages", "all": "All"}
 _MENTION = re.compile(r"<(#|@&|@!?)(\d+)>")
 
 
