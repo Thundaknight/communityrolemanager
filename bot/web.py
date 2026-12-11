@@ -43,7 +43,7 @@ from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
 from .level60 import entry_key
-from .cogs.weather import is_category, is_forum, is_hidden, is_thread, lookup, parse_ids
+from .cogs.weather import HIDDEN_NAME, hidden_reason, is_category, is_forum, is_hidden, is_thread, lookup, parse_ids
 from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
@@ -1180,9 +1180,11 @@ def readable(channel, me) -> bool:
 
 
 def hidden_label(channel) -> str:
-    """Discord gives every channel the bot can't see the same name, so the end of its id tells them apart."""
+    """Discord gives every channel the bot can't see the same name, so the id tells them apart (paste <#id> into a
+    Discord message to see which channel it is). A channel only the bot's permission check flags keeps its name."""
     kind = "category" if is_category(channel) else "channel"
-    return f"🔒 hidden {kind} …{str(channel.id)[-4:]} (the bot can't see it)"
+    name = "" if getattr(channel, "name", HIDDEN_NAME) == HIDDEN_NAME else f" #{channel.name}"
+    return f"🔒 hidden {kind}{name} {channel.id} ({hidden_reason(channel)})"
 
 
 def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:

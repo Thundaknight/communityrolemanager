@@ -572,11 +572,11 @@ def test_settings_watches_and_exclusions():
         assert "___hidden___</option>" not in text and "The bot can't see 2 text channels" in text
         # The tick box lists them (marked, told apart by the end of their id) and is remembered after that.
         text = await (await client.get(f"/settings/{SERVER}?tab=weather&hidden=0&hidden=1")).text()   # as the form sends it
-        assert "🔒 hidden channel …603 (the bot can&#x27;t see it)" in text and " checked" in text
-        assert "🔒 hidden channel …604" in await (await client.get(f"/settings/{SERVER}?tab=guilds")).text()
+        assert "🔒 hidden channel 603 (Discord hides it from the bot)" in text and " checked" in text
+        assert "🔒 hidden channel 604" in await (await client.get(f"/settings/{SERVER}?tab=guilds")).text()
         # A watch on one is kept for when the bot can see it; a channel the bot must post in is refused.
         text = await (await post_raw(client, csrf, "watch", target="603", kind="all")).text()
-        assert "Watching 🔒 hidden channel …603" in text and "counts nothing until its role" in text
+        assert "Watching 🔒 hidden channel 603" in text and "counts nothing until its role" in text
         r = await client.post(f"/settings/{SERVER}/weather", data={"csrf": csrf, "channel": "604", "thresholds": "25,100,300,750"})
         assert "The bot can&#x27;t see that channel" in await r.text()
         await post_raw(client, csrf, "watch/remove", id=str((await env.db.list_watches(SERVER))[-1]["id"]))

@@ -49,6 +49,15 @@ OBFUSCATED = 1 << 17   # Discord's CHANNEL_OBFUSCATED flag; older discord.py ver
 HIDDEN_NAME = "___hidden___"
 
 
+def hidden_reason(channel) -> str:
+    """Why a hidden channel counts as hidden, for the Settings page: Discord withholding it, or only the bot's own
+    permission check (a channel Discord still names in full)."""
+    if (getattr(getattr(channel, "flags", None), "value", 0) & OBFUSCATED
+            or getattr(channel, "name", None) == HIDDEN_NAME):
+        return "Discord hides it from the bot"
+    return "the bot's permissions don't allow viewing"
+
+
 def is_hidden(channel) -> bool:
     """A channel, category or forum the bot can't see. Since November 2026 Discord still lists those to bots, named
     "___hidden___", with the CHANNEL_OBFUSCATED flag and permissions reduced to "@everyone can't view".
