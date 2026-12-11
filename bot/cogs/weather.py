@@ -234,6 +234,8 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
                     if watch.kind == "all":
                         for kind, n in (("pictures", pictures_in(message)), ("videos", videos_in(message)), ("messages", 1)):
                             watch.parts[kind] = watch.parts.get(kind, 0) + n
+                    if watch.kind == "voice":
+                        continue   # voice watches count time in voice, added below
                     n = {"pictures": pictures_in, "videos": videos_in}.get(watch.kind, lambda m: 1)(message)
                     if n:
                         watch.count += n
@@ -252,6 +254,7 @@ async def add_voice_time(bot, guild, stats: Stats, start: datetime, end: datetim
     now = datetime.now(timezone.utc)
     per_voice: dict[int, float] = {}
     people: set[int] = set()
+    watch_people: dict[int, set[int]] = {}
     for stay in await bot.db.voice_sessions_between(guild.id, utc_iso(start), utc_iso(end)):
         channel = guild.get_channel(stay["channel_id"])
         if channel is None or not is_voice(channel) or is_hidden(channel):
@@ -265,11 +268,16 @@ async def add_voice_time(bot, guild, stats: Stats, start: datetime, end: datetim
         for watch in stats.watches:
             if watch.target_id in ids:
                 watch.voice_seconds += int(seconds)
+                watch_people.setdefault(id(watch), set()).add(stay["user_id"])
+                if watch.kind == "voice":   # its busiest channel is the one with the most time in voice
+                    watch.per_channel[channel.id] = watch.per_channel.get(channel.id, 0) + int(seconds)
         if ids & excluded or not is_public(channel, roles):
             continue
         per_voice[channel.id] = per_voice.get(channel.id, 0) + seconds
         people.add(stay["user_id"])
         stats.channel_names[channel.id] = channel.name
+    for watch in stats.watches:
+        watch.voice_people = len(watch_people.get(id(watch), ()))
     stats.voice_seconds = int(sum(per_voice.values()))
     stats.voice_people = len(people)
     if per_voice:

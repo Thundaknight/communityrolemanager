@@ -888,8 +888,8 @@ class WebApp:
             '<p class="muted">Each gets its own line in the report, named after the channel, thread, forum or category. '
             "A channel or forum includes its threads and posts; a category includes every channel, thread and forum post "
             "in it (ones added later too), and names the most active one. Threads listed here are the open ones; a watch on "
-            "a thread keeps working after it archives. A Messages or All watch also shows time spent in its voice channels "
-            "(🔊).</p>"
+            "a thread keeps working after it archives. Voice shows time spent in its voice channels (🔊) and how many people; "
+            "All shows images, links, messages and voice.</p>"
             "<table><tr><th>Channel or category</th><th>Counts</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/watch">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
@@ -1128,7 +1128,8 @@ CHANNEL_LABELS = {"applications_channel_id": "Applications", "welcome_channel_id
                   "officer_channel_id": "Officer"}
 WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "ai_quips": "AI quips",
                   "thresholds": "Activity thresholds"}
-WATCH_LABELS = {"pictures": "Images", "videos": "Videos and links", "messages": "Messages", "all": "All"}
+WATCH_LABELS = {"pictures": "Images", "videos": "Videos and links", "messages": "Messages", "voice": "Voice",
+                "all": "All"}
 _MENTION = re.compile(r"<(#|@&|@!?)(\d+)>")
 
 

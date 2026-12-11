@@ -579,7 +579,8 @@ def test_settings_threads_and_forums():
         assert json.loads((await env.db.get_weather(SERVER))["excluded"]) == [650, 851]
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "🔊 Raid Comms (voice)</option>" in text
-        assert "Watching 🔊 Raid Comms: messages." in await (await post_raw(client, csrf, "watch", target="660", kind="messages")).text()
+        assert "Watching 🔊 Raid Comms: voice." in await (await post_raw(client, csrf, "watch", target="660", kind="voice")).text()
+        assert '<option value="voice">Voice</option>' in text
         await client.close()
     run(go())
 
@@ -850,6 +851,7 @@ def test_voice_time_in_the_report():
         g.role(10)
         await env.db.set_weather(SERVER, excluded=json.dumps([904]))
         await env.db.add_watch(SERVER, 903, "messages")                                # a watch counts it anyway
+        await env.db.add_watch(SERVER, 903, "voice")
         day = datetime.datetime(2026, 12, 10, tzinfo=PT)
         at = lambda h, m=0: iso(day + datetime.timedelta(hours=h, minutes=m))
         for user, vc, a, b in [
@@ -867,21 +869,26 @@ def test_voice_time_in_the_report():
         assert stats.voice_seconds == (60 + 90 + 240) * 60 and stats.voice_people == 2
         assert stats.voice_busiest == (902, 240 * 60)
         assert stats.messages == 2                                  # the Lobby's chat; not the private channel's
-        assert stats.watches[0].voice_seconds == 120 * 60           # the watched staff channel
+        assert stats.watches[1].voice_seconds == 120 * 60 and stats.watches[1].voice_people == 1   # watched staff channel
         lines = {l.key: l.text for l in weather.build_lines(stats)}
         assert lines["voice"] == "🎙️ **2** people spent **6h 30m** in voice\n └ busiest: <#902> (4h)"
         assert "2 messages and 6h 30m in voice across the Academy" in lines["activity"]
         # Voice warms the reading: 2 messages alone are Deep freeze; 390 voice minutes add 78, so 80: Frigid.
         assert weather.activity_units(2, stats.voice_seconds) == 80
         assert lines["activity"].startswith("❄️ **") and "Frigid" in lines["activity"]
-        assert lines["watch1"] == "💬 **3** messages in <#903> · 🎙️ **2h** in voice"
+        assert lines["watch1"] == "💬 **3** messages in <#903>"                     # Messages: messages only
+        assert lines["watch2"] == "🎙️ **2h** in voice in <#903> (1 person)"
     run(go())
 
 
 def test_voice_durations_and_watch_lines():
     assert [weather.duration(s) for s in (30, 60, 3600, 5400, 34800)] == ["under a minute", "1m", "1h", "1h 30m", "9h 40m"]
-    quiet = weather.WatchCount("messages", 5, "raid", False, 0, voice_seconds=1500)
-    assert weather.build_lines(weather.Stats(watches=[quiet]))[0].text == "🎙️ **25m** in voice in <#5>"
+    voice = weather.WatchCount("voice", 5, "raid", False, 0, voice_seconds=1500, voice_people=2)
+    assert weather.build_lines(weather.Stats(watches=[voice]))[0].text == "🎙️ **25m** in voice in <#5> (2 people)"
+    talk = weather.WatchCount("messages", 5, "raid", False, 0, voice_seconds=1500)      # Messages ignores voice
+    assert weather.build_lines(weather.Stats(watches=[talk])) == []
+    every = weather.WatchCount("all", 9, "Lobby", True, 4, {1: 4}, {"messages": 4}, voice_seconds=600, voice_people=3)
+    assert "\u2003└ 🎙️ **10m** in voice (3 people)" in weather.build_lines(weather.Stats(watches=[every]))[0].text
     pics = weather.WatchCount("pictures", 5, "raid", False, 0, voice_seconds=1500)   # an images watch ignores voice
     assert weather.build_lines(weather.Stats(watches=[pics])) == []
 
@@ -905,5 +912,32 @@ def test_upgrade_adds_voice_time_and_keeps_everything(tmp_path):
         assert len(await db.open_voice_sessions(SERVER)) == 1
         await db.close_voice(SERVER, 1, "2026-12-10T11:00:00+00:00")
         assert await db.prune_voice("2026-12-11T00:00:00+00:00") == 1
+        await db.close()
+    run(go())
+
+
+
+def test_upgrade_lets_watches_count_voice(tmp_path):
+    """A database at v21 (voice log, watches without "voice") accepts voice watches after the upgrade."""
+    import aiosqlite
+    import sqlite3
+    from bot.db import MIGRATIONS, Database
+
+    async def go():
+        path = str(tmp_path / "bot.db")
+        async with aiosqlite.connect(path) as conn:
+            for version in range(1, 22):
+                await conn.executescript(MIGRATIONS[version])
+                await conn.execute(f"PRAGMA user_version = {version}")
+            await conn.execute("INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, 700, 'all')", (SERVER,))
+            with pytest.raises(sqlite3.IntegrityError):
+                await conn.execute("INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, 700, 'voice')", (SERVER,))
+            await conn.execute("INSERT INTO voice_sessions (server_id, channel_id, user_id, started_at, last_seen) "
+                               "VALUES (?, 901, 1, 'a', 'a')", (SERVER,))
+            await conn.commit()
+        db = await Database.open(path)
+        await db.add_watch(SERVER, 700, "voice")
+        assert [(w["target_id"], w["kind"]) for w in await db.list_watches(SERVER)] == [(700, "all"), (700, "voice")]
+        assert len(await db.open_voice_sessions(SERVER)) == 1          # the voice log is untouched
         await db.close()
     run(go())

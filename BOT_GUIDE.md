@@ -460,7 +460,7 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
-| 📸 🎬 💬 Watched channels | A channel, a thread, a forum or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. A channel or forum includes its threads and posts, and a category every channel, thread and forum post in it (ones added later too). A watched channel whose busiest spot was one of its threads adds "(most active: Raids)"; a category's "most active" can be a thread. Parts with nothing are left out. Watches are counted even in private or left-out channels. |
+| 📸 🎬 💬 Watched channels | A channel, a thread, a forum or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, **voice** (time in voice and how many people), or **all** of them. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. A channel or forum includes its threads and posts, and a category every channel, thread and forum post in it (ones added later too). A watched channel whose busiest spot was one of its threads adds "(most active: Raids)"; a category's "most active" can be a thread. Parts with nothing are left out. Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
 
@@ -473,8 +473,9 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
   only come from public channels. Bot posts and system messages aren't counted.
 - **Voice:** voice channels' text chat counts like a channel, but only when the voice channel is public. Time in
   voice is logged as people join, move and leave (Discord keeps no history of it), and warms the activity reading:
-  every 5 minutes in voice counts as one message. A Messages or All watch on a voice channel or category adds
-  "🎙️ **4h 10m** in voice". After a restart the bot catches up with who is in voice; time while it was down is
+  every 5 minutes in voice counts as one message. A **Voice** watch on a voice channel or category shows
+  "🎙️ **4h 10m** in voice (5 people)" (a category also names its voice channel with the most time); an **All**
+  watch adds the same row to its images, links and messages. A Messages watch counts messages only. After a restart the bot catches up with who is in voice; time while it was down is
   counted for people who stayed, not for people who left. The log only keeps 30 days.
 - **Threads and forum posts** count as channels of their own: one can be the busiest channel, hold the most reacted
   message, or be named as a category's most active. Open threads and ones that archived since yesterday are both
@@ -510,7 +511,7 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
     Server can change the admin role).
   - **Weather Report:** on/off, report channel, AI quips on/off, the activity thresholds, **Send a test
-    report now**, the **watched channels** (add a channel or category and what to count: Images, Videos and links, Messages or All; change what a watch counts with its dropdown and **Change**; or remove one), and
+    report now**, the **watched channels** (add a channel or category and what to count: Images, Videos and links, Messages, Voice or All; change what a watch counts with its dropdown and **Change**; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
   - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
     welcome, officer and Join/Leave panel channels. Saving follows the same rules as `/guild roles` and
@@ -640,9 +641,9 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 - Setup: **switch on Message Content Intent** in the developer portal (Bot → Privileged Gateway Intents)
   **before** deploying, or the bot can't connect. Add `GEMINI_API_KEY=` (and optionally `GEMINI_MODEL`,
   `ROSTER_CHECK_TIME`, `WEATHER_REPORT_TIME`) to `.env`; remove `ROSTER_CHECK_HOUR_UTC`. `tzdata` must be
-  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to versions 18, 19, 20 and 21 (runs
+  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to versions 18 to 22 (runs
   automatically; a Garden or videos channel saved before watches existed becomes a watch, and version 20 lets
-  watches count All, version 21 adds the voice log). Rebuild the container.
+  watches count All, version 21 adds the voice log, version 22 lets watches count Voice). Rebuild the container.
 
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and

@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -400,16 +400,31 @@ CREATE TABLE voice_sessions (
 CREATE INDEX idx_voice_open ON voice_sessions (server_id, ended_at);
 """
 
+# v22: watches can also count "voice" (time spent in voice and how many people). The table is rebuilt for the new
+# CHECK, as in v20; every watch is kept.
+_SCHEMA_V22 = """
+CREATE TABLE weather_watches_new (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages', 'all', 'voice')),
+    UNIQUE (server_id, target_id, kind)
+);
+INSERT INTO weather_watches_new (id, server_id, target_id, kind) SELECT id, server_id, target_id, kind FROM weather_watches;
+DROP TABLE weather_watches;
+ALTER TABLE weather_watches_new RENAME TO weather_watches;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
     "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
 }
-WATCH_KINDS = ("pictures", "videos", "messages", "all")
+WATCH_KINDS = ("pictures", "videos", "messages", "all", "voice")
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
