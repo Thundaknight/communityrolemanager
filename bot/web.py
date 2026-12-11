@@ -275,6 +275,7 @@ class WebApp:
             web.post("/settings/{sid}/weather", self.save_weather),
             web.post("/settings/{sid}/weather/test", self.test_weather),
             web.post("/settings/{sid}/weather/watch", self.add_watch),
+            web.post("/settings/{sid}/weather/watch/change", self.change_watch),
             web.post("/settings/{sid}/weather/watch/remove", self.remove_watch),
             web.post("/settings/{sid}/weather/exclude", self.add_exclude),
             web.post("/settings/{sid}/weather/exclude/remove", self.remove_exclude),
@@ -836,8 +837,14 @@ class WebApp:
     async def _watch_section(self, server, csrf: str) -> str:
         rows = []
         for w in await self.bot.db.list_watches(server.id):
+            options = "".join(f'<option value="{k}"{" selected" if k == w["kind"] else ""}>{e(v)}</option>'
+                              for k, v in WATCH_LABELS.items())
             rows.append(
-                f"<tr><td>{e(describe_target(server, w['target_id']))}</td><td>{e(WATCH_LABELS[w['kind']])}</td><td>"
+                f"<tr><td>{e(describe_target(server, w['target_id']))}</td><td>"
+                f'<form class="inline" method="post" action="/settings/{server.id}/weather/watch/change">'
+                f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{w["id"]}">'
+                f'<select name="kind" aria-label="What to count">{options}</select> <button class="plain">Change</button>'
+                "</form></td><td>"
                 f'<form class="inline" method="post" action="/settings/{server.id}/weather/watch/remove">'
                 f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{w["id"]}">'
                 '<button class="warn">Remove</button></form></td></tr>'
@@ -921,6 +928,34 @@ class WebApp:
                     for c in (target.text_channels if target in getattr(server, "categories", []) else [target])
                     if not readable(c, server.me)]
         raise self._back(server, "weather", report([f"Watching {name}: {WATCH_LABELS[kind].lower()}."], warnings, server))
+
+    async def change_watch(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        watch_id, kind = str(form.get("id", "")), str(form.get("kind", ""))
+        watches = await self.bot.db.list_watches(server.id)
+        watch = next((w for w in watches if str(w["id"]) == watch_id), None)
+        if watch is None:
+            raise self._back(server, "weather", "That watch was removed.")
+        if kind not in WATCH_LABELS:
+            raise self._back(server, "weather", "Pick what to count.")
+        name = describe_target(server, watch["target_id"])
+        if kind == watch["kind"]:
+            raise self._back(server, "weather", f"{name} already counts {WATCH_LABELS[kind].lower()}.")
+        if any(w["target_id"] == watch["target_id"] and w["kind"] == kind for w in watches):
+            raise self._back(server, "weather", f"{name} already has another watch counting {WATCH_LABELS[kind].lower()}. "
+                                                "Remove one of the two instead.")
+        try:
+            await self.bot.db.change_watch(server.id, watch["id"], kind)
+        except sqlite3.Error:
+            log.exception("Weather Report: couldn't change watch %s to %s", watch["id"], kind)
+            raise self._back(server, "weather", "Couldn't change that watch: the database refused it. It has been logged.")
+        old, new = WATCH_LABELS[watch["kind"]], WATCH_LABELS[kind]
+        await audit(self.bot, server, member, "Weather Report watch changed", name, f"{old} -> {new}{VIA}")
+        raise self._back(server, "weather", f"{name} now counts {new.lower()} (was {old.lower()}).")
 
     async def remove_watch(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)

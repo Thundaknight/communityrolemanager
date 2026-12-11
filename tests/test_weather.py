@@ -128,13 +128,19 @@ def test_lines_leave_out_empty_numbers():
     assert "**1** new member joined" in text and "**2** players officially joined a guild: SNOW (STFC) 2" in text
     assert "SNOW (STFC) +2, Wardens (WoW) −1" in text
     assert "📸 **3** new pictures in <#5>\n" in text and "<#7> was the busiest channel (80 messages)" in text
-    assert "💬 **5** messages in **Glacial Garden** (most in <#1>)" in text
-    assert "💬 **4** messages in **LFG**\n" in text
+    # A category is a small block: its name, the counts under it, then its busiest channel (none on a tie).
+    assert "📂 **Glacial Garden**\n\u2003└ 💬 **5** messages\n\u2003└ most active: <#1>\n" in text
+    assert "📂 **LFG**\n\u2003└ 💬 **4** messages\n🔥" in text
     assert "(4 reactions) in <#7>: [jump to it](https://x/1)" in text
     every = weather.WatchCount("all", 700, "Glacial Garden", True, 40, {1: 30, 2: 10},
                                {"pictures": 7, "videos": 0, "messages": 40})
-    line = weather.build_lines(weather.Stats(watches=[every]))[0]
-    assert line.text == "❄️ **Glacial Garden**: 📸 **7** pictures · 💬 **40** messages (most in <#1>)"   # no videos: left out
+    pics = weather.WatchCount("pictures", 700, "Glacial Garden", True, 9, {1: 2, 2: 7})       # same category: one block
+    line = weather.build_lines(weather.Stats(watches=[pics, every]))[0]
+    assert line.text == ("📂 **Glacial Garden**\n\u2003└ 📸 **9** pictures\n\u2003└ 💬 **40** messages\n"   # no videos: left out
+                         "\u2003└ most active: <#1>")                                              # by messages
+    deco = weather.WatchCount("messages", 9, "🎮═══ GAMING LOBBY ═══", True, 3, {1: 3})
+    assert weather.build_lines(weather.Stats(watches=[deco]))[0].text.startswith("**🎮 GAMING LOBBY**\n")
+    assert weather.tidy_name("━━ Raids ━━") == "Raids" and weather.tidy_name("═══") == "═══"
     single = weather.WatchCount("all", 6, "music", count=1, parts={"pictures": 0, "videos": 1, "messages": 1})
     assert weather.build_lines(weather.Stats(watches=[single]))[0].text == \
         "❄️ <#6>: 🎬 **1** video or link · 💬 **1** message"
@@ -296,9 +302,8 @@ def test_daily_post_and_test_post(monkeypatch):
         embed = kwargs["embed"]
         assert content is None and kwargs["allowed_mentions"].everyone is False and kwargs["allowed_mentions"].users is False
         assert embed.title == weather.TITLE and "Today is **Friday December 11th 2026**" in embed.description
-        assert "📸 **4** new pictures in **Glacial Garden** (most in <#503>)" in embed.description
+        assert "📂 **Glacial Garden**\n\u2003└ 📸 **4** pictures\n\u2003└ 💬 **3** messages\n\u2003└ most active: <#503>" in embed.description
         assert "🎬 **2** videos shared in <#504>" in embed.description
-        assert "❄️ **Glacial Garden**: 📸 **4** pictures · 💬 **3** messages (most in <#503>)" in embed.description
         # The facts stand on their own: one quip about the day, then the sign-off.
         rows = embed.description.split("\n")
         quips = [r for r in rows if r.startswith("*") and not r.startswith("**")]
@@ -491,7 +496,20 @@ def test_settings_watches_and_exclusions():
         assert [(w["target_id"], w["kind"]) for w in watches] == [(700, "pictures"), (600, "messages"), (700, "all")]
         assert '<option value="all">All</option>' in await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
-        assert "📁 Glacial Garden</td><td>Pictures" in text
+        assert "📁 Glacial Garden</td>" in text and '<option value="pictures" selected>Pictures' in text
+        # Change what a watch counts: messages -> all -> videos; a clash with another watch is refused.
+        gc = str(watches[1]["id"])
+        assert "#general-chat now counts all (was messages)." in await (await post("watch/change", id=gc, kind="all")).text()
+        assert "now counts videos and links (was all)" in await (await post("watch/change", id=gc, kind="videos")).text()
+        assert "already counts videos and links" in await (await post("watch/change", id=gc, kind="videos")).text()
+        assert "Pick what to count" in await (await post("watch/change", id=gc, kind="nope")).text()
+        garden_pics = str(watches[0]["id"])
+        text = await (await post("watch/change", id=garden_pics, kind="all")).text()
+        assert "already has another watch counting all. Remove one of the two instead." in text
+        assert [(w["target_id"], w["kind"]) for w in await env.db.list_watches(SERVER)] == \
+            [(700, "pictures"), (600, "videos"), (700, "all")]
+        assert "Weather Report watch changed" in [a["action"] for a in await env.db.recent_audit(SERVER, 5)]
+        await post("watch/change", id=gc, kind="messages")
         text = await (await post("watch/remove", id=str(watches[1]["id"]))).text()
         assert "Stopped watching #general-chat (messages)." in text
         assert "already removed" in await (await post("watch/remove", id=str(watches[1]["id"]))).text()

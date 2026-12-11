@@ -655,6 +655,14 @@ class Database:
             "INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, ?, ?)", (server_id, target_id, kind)
         )
 
+    async def change_watch(self, server_id: int, watch_id: int, kind: str) -> int:
+        """Change what a watch counts. Raises sqlite3.IntegrityError if its channel already has that kind."""
+        if kind not in WATCH_KINDS:
+            raise ValueError(f"unknown watch kind {kind}")
+        return await self._count(
+            "UPDATE weather_watches SET kind = ? WHERE server_id = ? AND id = ?", (kind, server_id, watch_id)
+        )
+
     async def remove_watch(self, server_id: int, watch_id: int) -> int:
         return await self._count("DELETE FROM weather_watches WHERE server_id = ? AND id = ?", (server_id, watch_id))
 

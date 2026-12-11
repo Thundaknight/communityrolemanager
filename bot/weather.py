@@ -186,6 +186,40 @@ def watch_line(n: int, watch: WatchCount) -> Line:
     return Line(f"watch{n}", text, watch.count)
 
 
+INDENT = "\u2003└ "   # an em space: Discord drops ordinary leading spaces
+_DECORATION = re.compile(r"[\u2500-\u257F\u2580-\u259F\u25AC\u25AD]+")   # box-drawing bars and blocks: ═══ ━━ ▬▬
+
+
+def tidy_name(name: str) -> str:
+    """A category name without the decorative bars Discord servers like ("📢═══ ICEFALL HALL ═══" -> "📢 ICEFALL HALL")."""
+    return " ".join(_DECORATION.sub(" ", name).split()) or name
+
+
+def heading(name: str) -> str:
+    """The category's name in bold, after a 📂 unless the name starts with its own emoji or symbol."""
+    name = tidy_name(name)
+    return f"**{name}**" if not name[:1].isalnum() else f"📂 **{name}**"
+
+
+def category_block(n: int, watches: list[WatchCount]) -> Line:
+    """A watched category as a small block: its name, then one indented row per count, then its busiest channel.
+    Several watches on the same category share one block."""
+    counts: dict[str, int] = {}
+    for watch in watches:
+        found = watch.parts if watch.kind == "all" else {watch.kind: watch.count}
+        for kind, value in found.items():
+            counts.setdefault(kind, value)
+    parts = [f"{emoji} **{counts[k]}** {one if counts[k] == 1 else many}"
+             for k, (emoji, one, many) in ALL_TEXT.items() if counts.get(k)]
+    # The busiest channel by messages when a watch counts them, otherwise by whatever the first watch counts.
+    ranked = sorted(watches, key=lambda w: w.kind not in ("messages", "all"))
+    busiest = next((w.busiest for w in ranked if w.busiest is not None), None)
+    rows = [heading(watches[0].name)] + [INDENT + part for part in parts]   # one indented row per count
+    if busiest is not None:
+        rows.append(f"{INDENT}most active: <#{busiest}>")
+    return Line(f"watch{n}", "\n".join(rows), sum(counts.values()))
+
+
 def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> list[Line]:
     """The report's lines, in order. Anything with nothing to report is left out."""
     lines: list[Line] = []
@@ -208,9 +242,20 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
             parts.append(f"{label} {change}")
         total = sum(j + l for _, j, l in stats.roster)
         lines.append(Line("roster", "🧭 In-game roster changes: " + ", ".join(parts), total))
+    categories: dict[int, list[WatchCount]] = {}
+    for watch in stats.watches:
+        if watch.is_category:
+            categories.setdefault(watch.target_id, []).append(watch)
+    shown: set[int] = set()
     for n, watch in enumerate(stats.watches, 1):
-        if watch.count:
-            lines.append(watch_line(n, watch))
+        if not watch.is_category:
+            if watch.count:
+                lines.append(watch_line(n, watch))
+        elif watch.target_id not in shown:
+            shown.add(watch.target_id)
+            group = [w for w in categories[watch.target_id] if w.count]
+            if group:
+                lines.append(category_block(n, group))
     if stats.busiest:
         channel_id, count = stats.busiest
         lines.append(Line("busiest", f"🔥 <#{channel_id}> was the busiest channel ({plural(count, 'message')})", count))

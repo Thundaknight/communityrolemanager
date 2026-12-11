@@ -459,7 +459,7 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
-| 📸 🎬 💬 Watched channels | One line per watch: a channel or a whole category, counting **pictures** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three on one line ("❄️ **Glacial Garden**: 📸 **7** pictures · 💬 **40** messages"; parts with nothing are left out). Named after the channel or category; for a category every text channel in it counts (channels added later too) and the busiest one is named, e.g. "📸 **7** new pictures in **Glacial Garden** (most in #snowscapes)". Watches are counted even in private or left-out channels. |
+| 📸 🎬 💬 Watched channels | A channel or a whole category, counting **pictures** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** pictures" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. Every text channel in a category counts (channels added later too). Parts with nothing are left out. Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
 
@@ -493,7 +493,7 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
     Server can change the admin role).
   - **Weather Report:** on/off, report channel, AI quips on/off, the activity thresholds, **Send a test
-    report now**, the **watched channels** (add a channel or category and what to count: Pictures, Videos and links, Messages or All; or remove one), and
+    report now**, the **watched channels** (add a channel or category and what to count: Pictures, Videos and links, Messages or All; change what a watch counts with its dropdown and **Change**; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
   - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
     welcome, officer and Join/Leave panel channels. Saving follows the same rules as `/guild roles` and
