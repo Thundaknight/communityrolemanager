@@ -729,3 +729,31 @@ def test_upgrade_lets_older_watch_tables_count_all(tmp_path):
         assert [(w["target_id"], w["kind"]) for w in await db.list_watches(SERVER)] == [(700, "pictures"), (700, "all")]
         await db.close()
     run(go())
+
+
+def test_hidden_channels_are_spotted_on_real_discord_objects():
+    """discord.py 2.7 keeps no flags on text channels, so a channel Discord hides from the bot must be spotted by
+    its placeholder name or by the bot's own permissions, on real discord.py objects (fakes once hid this)."""
+    from unittest.mock import MagicMock
+    from bot.cogs.weather import is_hidden
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id, guild.owner_id = 1, 0
+    guild.default_role = SimpleNamespace(id=1, permissions=discord.Permissions(view_channel=True, read_message_history=True))
+    me = MagicMock()
+    me.id, me._roles, me.guild_permissions = 9, [], discord.Permissions(view_channel=True, read_message_history=True)
+    guild.me = me
+    deny_everyone = [{"id": "1", "type": 0, "allow": "0", "deny": str(1 << 10)}]
+
+    def channel(name, overwrites=(), flags=0, kind=0):
+        data = {"id": "500", "type": kind, "name": name, "position": 1, "flags": flags,
+                "permission_overwrites": list(overwrites)}
+        cls = discord.CategoryChannel if kind == 4 else discord.TextChannel
+        return cls(state=MagicMock(), guild=guild, data=data)
+
+    obfuscated = channel("___hidden___", deny_everyone, flags=1 << 17)
+    assert not hasattr(obfuscated, "flags")                               # why the flag alone isn't enough
+    assert is_hidden(obfuscated)                                          # placeholder name
+    assert is_hidden(channel("staff-only", deny_everyone))                # the bot's permissions say no
+    assert is_hidden(channel("___hidden___", deny_everyone, flags=1 << 17, kind=4))   # a hidden category
+    assert not is_hidden(channel("general"))

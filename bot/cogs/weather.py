@@ -46,10 +46,25 @@ def videos_in(message) -> int:
 OBFUSCATED = 1 << 17   # Discord's CHANNEL_OBFUSCATED flag; older discord.py versions don't name it
 
 
+HIDDEN_NAME = "___hidden___"
+
+
 def is_hidden(channel) -> bool:
-    """A channel or category the bot can't see. Since November 2026 Discord still lists those to bots, but named
-    "___hidden___" with the details stripped and this flag set."""
-    return bool(getattr(getattr(channel, "flags", None), "value", 0) & OBFUSCATED)
+    """A channel, category or forum the bot can't see. Since November 2026 Discord still lists those to bots, named
+    "___hidden___", with the CHANNEL_OBFUSCATED flag and permissions reduced to "@everyone can't view".
+    discord.py 2.7 drops the flags of text channels and categories, so the name and the bot's own permissions are
+    checked too; any one of the three is enough."""
+    if getattr(getattr(channel, "flags", None), "value", 0) & OBFUSCATED:
+        return True
+    if getattr(channel, "name", None) == HIDDEN_NAME:
+        return True
+    me = getattr(getattr(channel, "guild", None), "me", None)
+    if me is None or not hasattr(channel, "permissions_for"):
+        return False
+    try:
+        return not channel.permissions_for(me).view_channel
+    except Exception:   # a half-built object; don't hide what we can't judge
+        return False
 
 
 def is_category(channel) -> bool:
