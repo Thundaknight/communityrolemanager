@@ -117,7 +117,7 @@ def degrees(temperature: int) -> str:
 @dataclass
 class WatchCount:
     """One watched channel or category and what it counted yesterday."""
-    kind: str                         # "pictures", "videos", "messages" or "all"
+    kind: str                         # "pictures" (shown as images), "videos", "messages" or "all"
     target_id: int
     name: str                         # the channel's or category's name
     is_category: bool = False
@@ -159,14 +159,14 @@ class Line:
 
 
 WATCH_TEXT = {
-    "pictures": ("📸", "new picture", "new pictures"),
+    "pictures": ("📸", "new image", "new images"),
     "videos": ("🎬", "video shared", "videos shared"),
     "messages": ("💬", "message", "messages"),
 }
 
 
 ALL_TEXT = {
-    "pictures": ("📸", "picture", "pictures"),
+    "pictures": ("📸", "image", "images"),
     "videos": ("🎬", "video or link", "videos and links"),
     "messages": ("💬", "message", "messages"),
 }
@@ -336,10 +336,10 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
         elif line.key.startswith("watch"):
             watch = stats.watches[int(line.key.removeprefix("watch")) - 1]
             if watch.kind == "all":
-                facts[line.key] = {"where": watch.name, "pictures": watch.parts.get("pictures", 0),
+                facts[line.key] = {"where": watch.name, "images": watch.parts.get("pictures", 0),
                                    "videos_and_links": watch.parts.get("videos", 0), "messages": watch.parts.get("messages", 0)}
             else:
-                facts[line.key] = {"counts": {"pictures": "pictures posted", "videos": "videos and links shared",
+                facts[line.key] = {"counts": {"pictures": "images posted", "videos": "videos and links shared",
                                               "messages": "messages"}[watch.kind],
                                    "where": watch.name, "count": watch.count}
         else:

@@ -45,7 +45,7 @@ update any section the change affects.**
 | **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
 | **Events** | Officer+ and admins run stat-tracking events for a WoW: Forever guild (`/event create`, `start`, `end`): honorable kills, quests or creatures killed gained between start and end, with an optional reward. `/event status` shows the top five while it runs; results go to the welcome channel. |
 | **Daily checks** | Every morning at 8:00 Pacific, posts mismatches to each guild's officer channel, and (STFC, SWGOH, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
-| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): new Discord members, players who joined a guild, in-game roster changes, pictures, videos or messages in the channels and categories you choose to watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
+| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): new Discord members, players who joined a guild, in-game roster changes, images, videos or messages in the channels and categories you choose to watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
 | **Departures** | When someone leaves the Discord server, their roster entries and officer posts are cleared, pending applications are closed, and each affected guild's officers are told. |
@@ -62,7 +62,7 @@ update any section the change affects.**
 2. **Bot** → reset and copy the token (this is `DISCORD_TOKEN`).
 3. **Bot → Privileged Gateway Intents** → switch on **Server Members Intent** and **Message Content
    Intent**. The bot will not see members without the first; the [Weather Report](#weather-report) needs
-   the second to count pictures and links. **If an intent the bot asks for is off, the bot can't connect
+   the second to count images and links. **If an intent the bot asks for is off, the bot can't connect
    at all** (`PrivilegedIntentsRequired` in the log).
 4. To stop other people inviting the bot, switch off **Bot → Public Bot**.
 
@@ -459,7 +459,7 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
-| 📸 🎬 💬 Watched channels | A channel or a whole category, counting **pictures** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** pictures" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. Every text channel in a category counts (channels added later too). Parts with nothing are left out. Watches are counted even in private or left-out channels. |
+| 📸 🎬 💬 Watched channels | A channel or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, or **all** three. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. Every text channel in a category counts (channels added later too). Parts with nothing are left out. Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
 
@@ -493,7 +493,7 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
     Server can change the admin role).
   - **Weather Report:** on/off, report channel, AI quips on/off, the activity thresholds, **Send a test
-    report now**, the **watched channels** (add a channel or category and what to count: Pictures, Videos and links, Messages or All; change what a watch counts with its dropdown and **Change**; or remove one), and
+    report now**, the **watched channels** (add a channel or category and what to count: Images, Videos and links, Messages or All; change what a watch counts with its dropdown and **Change**; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
   - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
     welcome, officer and Join/Leave panel channels. Saving follows the same rules as `/guild roles` and
@@ -605,7 +605,7 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 ### 2026-12-10 (Weather Report and Settings page)
 - New daily [Weather Report](#weather-report) at 8:30 Pacific: an activity temperature (busier is warmer, a very
   busy day thaws above 0°C), yesterday's new members, guild joins, in-game
-  roster changes, watched channels or categories (pictures, videos and links, or messages; a category names its
+  roster changes, watched channels or categories (images, videos and links, or messages; a category names its
   busiest channel), busiest channel and most reacted message, as a snowy
   forecast with quips (written fresh by Gemini when `GEMINI_API_KEY` is set). Off until turned on in Settings.
   The overall count covers every readable channel except officer and applications channels, the audit log and

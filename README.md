@@ -14,7 +14,7 @@ and run daily.
 1. Go to <https://discord.com/developers/applications> and create an application.
 2. Under **Bot**, reset and copy the token.
 3. Under **Bot → Privileged Gateway Intents**, switch on **Server Members Intent** and **Message Content
-   Intent** (the Weather Report counts pictures and links). The bot can't connect if either is off.
+   Intent** (the Weather Report counts images and links). The bot can't connect if either is off.
 4. Under **OAuth2 → URL Generator**, tick the scopes `bot` and `applications.commands`, and the
    permissions Manage Roles, View Channels, Send Messages, Embed Links, Read Message History.
    Open the generated URL and add the bot to Arctic Academy.
@@ -233,7 +233,7 @@ panel) and the Weather Report. See [Officer web page](BOT_GUIDE.md#officer-web-p
 ## Weather Report
 
 Every morning at 8:30 Pacific the bot posts yesterday as a snowy weather report: new members, guild joins,
-in-game roster changes (from the 8:00 roster check), pictures, videos or messages in the channels and
+in-game roster changes (from the 8:00 roster check), images, videos or messages in the channels and
 categories you watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Turn it on under the web page's Settings → Weather Report. Set
 `GEMINI_API_KEY` in `.env` for fresh quips each day. See [Weather Report](BOT_GUIDE.md#weather-report).
 

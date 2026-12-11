@@ -681,7 +681,7 @@ class WebApp:
         if not has_key:
             notes.append("No <code>GEMINI_API_KEY</code> is set, so the built-in quips are used.")
         if intents is not None and not intents.message_content:
-            notes.append("The Message Content intent is off, so pictures and links can't be counted.")
+            notes.append("The Message Content intent is off, so images and links can't be counted.")
         bands = " · ".join(e(c) for c in CONDITIONS)
         return (
             '<p class="muted">Posts yesterday\'s activity every morning at 8:30 Pacific, as a snowy weather report. '
@@ -1079,7 +1079,7 @@ CHANNEL_LABELS = {"applications_channel_id": "Applications", "welcome_channel_id
                   "officer_channel_id": "Officer"}
 WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "ai_quips": "AI quips",
                   "thresholds": "Activity thresholds"}
-WATCH_LABELS = {"pictures": "Pictures", "videos": "Videos and links", "messages": "Messages", "all": "All"}
+WATCH_LABELS = {"pictures": "Images", "videos": "Videos and links", "messages": "Messages", "all": "All"}
 _MENTION = re.compile(r"<(#|@&|@!?)(\d+)>")
 
 

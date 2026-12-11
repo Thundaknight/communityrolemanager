@@ -127,7 +127,7 @@ def test_lines_leave_out_empty_numbers():
     assert "🌨️ **-14°C, Crisp**: 120 messages" in text and "120 messages" in text
     assert "**1** new member joined" in text and "**2** players officially joined a guild: SNOW (STFC) 2" in text
     assert "SNOW (STFC) +2, Wardens (WoW) −1" in text
-    assert "📸 **3** new pictures in <#5>\n" in text and "<#7> was the busiest channel (80 messages)" in text
+    assert "📸 **3** new images in <#5>\n" in text and "<#7> was the busiest channel (80 messages)" in text
     # A category is a small block: its name, the counts under it, then its busiest channel (none on a tie).
     assert "📂 **Glacial Garden**\n\u2003└ 💬 **5** messages\n\u2003└ most active: <#1>\n" in text
     assert "📂 **LFG**\n\u2003└ 💬 **4** messages\n🔥" in text
@@ -136,7 +136,7 @@ def test_lines_leave_out_empty_numbers():
                                {"pictures": 7, "videos": 0, "messages": 40})
     pics = weather.WatchCount("pictures", 700, "Glacial Garden", True, 9, {1: 2, 2: 7})       # same category: one block
     line = weather.build_lines(weather.Stats(watches=[pics, every]))[0]
-    assert line.text == ("📂 **Glacial Garden**\n\u2003└ 📸 **9** pictures\n\u2003└ 💬 **40** messages\n"   # no videos: left out
+    assert line.text == ("📂 **Glacial Garden**\n\u2003└ 📸 **9** images\n\u2003└ 💬 **40** messages\n"   # no videos: left out
                          "\u2003└ most active: <#1>")                                              # by messages
     deco = weather.WatchCount("messages", 9, "🎮═══ GAMING LOBBY ═══", True, 3, {1: 3})
     assert weather.build_lines(weather.Stats(watches=[deco]))[0].text.startswith("**🎮 GAMING LOBBY**\n")
@@ -302,7 +302,7 @@ def test_daily_post_and_test_post(monkeypatch):
         embed = kwargs["embed"]
         assert content is None and kwargs["allowed_mentions"].everyone is False and kwargs["allowed_mentions"].users is False
         assert embed.title == weather.TITLE and "Today is **Friday December 11th 2026**" in embed.description
-        assert "📂 **Glacial Garden**\n\u2003└ 📸 **4** pictures\n\u2003└ 💬 **3** messages\n\u2003└ most active: <#503>" in embed.description
+        assert "📂 **Glacial Garden**\n\u2003└ 📸 **4** images\n\u2003└ 💬 **3** messages\n\u2003└ most active: <#503>" in embed.description
         assert "🎬 **2** videos shared in <#504>" in embed.description
         # The facts stand on their own: one quip about the day, then the sign-off.
         rows = embed.description.split("\n")
@@ -488,15 +488,15 @@ def test_settings_watches_and_exclusions():
         assert "Pick a channel or category" in await (await post("watch", target="", kind="pictures")).text()
         assert "Pick what to count" in await (await post("watch", target="700", kind="smiles")).text()
         text = await (await post("watch", target="700", kind="pictures")).text()
-        assert "Watching 📁 Glacial Garden: pictures." in text
-        assert "already counts pictures" in await (await post("watch", target="700", kind="pictures")).text()
+        assert "Watching 📁 Glacial Garden: images." in text
+        assert "already counts images" in await (await post("watch", target="700", kind="pictures")).text()
         assert "Watching #general-chat: messages." in await (await post("watch", target="600", kind="messages")).text()
         assert "Watching 📁 Glacial Garden: all." in await (await post("watch", target="700", kind="all")).text()
         watches = await env.db.list_watches(SERVER)
         assert [(w["target_id"], w["kind"]) for w in watches] == [(700, "pictures"), (600, "messages"), (700, "all")]
         assert '<option value="all">All</option>' in await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
-        assert "📁 Glacial Garden</td>" in text and '<option value="pictures" selected>Pictures' in text
+        assert "📁 Glacial Garden</td>" in text and '<option value="pictures" selected>Images' in text
         # Change what a watch counts: messages -> all -> videos; a clash with another watch is refused.
         gc = str(watches[1]["id"])
         assert "#general-chat now counts all (was messages)." in await (await post("watch/change", id=gc, kind="all")).text()

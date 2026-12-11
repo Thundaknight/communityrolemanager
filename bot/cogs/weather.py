@@ -4,7 +4,7 @@ Messages are read from Discord when the report is made; nothing about them is st
 can read counts towards the activity reading, except each guild's officer and applications channels, the audit
 log channel and anything on the Settings page's exclude list. The busiest channel and most reacted message only
 come from channels everyone can see, so a staff channel is never named in a public post. Watched channels and
-categories (pictures, videos and links, or messages) are counted wherever they are.
+categories (images, videos and links, or messages) are counted wherever they are.
 Settings are on the web page's Settings > Weather Report tab.
 """
 from __future__ import annotations
@@ -173,7 +173,7 @@ class WeatherReport(commands.Cog):
     @tasks.loop(time=daily_time("WEATHER_REPORT_TIME", "08:30"))
     async def daily(self) -> None:
         if not self.bot.intents.message_content:
-            log.warning("Weather Report: the Message Content intent is off, so pictures and videos can't be counted")
+            log.warning("Weather Report: the Message Content intent is off, so images and links can't be counted")
         for guild in list(self.bot.guilds):
             try:
                 await self.post(guild)
