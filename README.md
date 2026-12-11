@@ -233,8 +233,8 @@ panel) and the Weather Report. See [Officer web page](BOT_GUIDE.md#officer-web-p
 ## Weather Report
 
 Every morning at 8:30 Pacific the bot posts yesterday as a snowy weather report: new members, guild joins,
-in-game roster changes (from the 8:00 roster check), Glacial Garden pictures, shared videos, the busiest
-channel and the most reacted message. Turn it on under the web page's Settings → Weather Report. Set
+in-game roster changes (from the 8:00 roster check), pictures, videos or messages in the channels and
+categories you watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Turn it on under the web page's Settings → Weather Report. Set
 `GEMINI_API_KEY` in `.env` for fresh quips each day. See [Weather Report](BOT_GUIDE.md#weather-report).
 
 ## Commands

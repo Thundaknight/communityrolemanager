@@ -115,17 +115,34 @@ def degrees(temperature: int) -> str:
 
 # ---- yesterday's numbers -------------------------------------------------------------------------
 @dataclass
+class WatchCount:
+    """One watched channel or category and what it counted yesterday."""
+    kind: str                         # "pictures", "videos" or "messages"
+    target_id: int
+    name: str                         # the channel's or category's name
+    is_category: bool = False
+    count: int = 0
+    per_channel: dict[int, int] = field(default_factory=dict)
+
+    @property
+    def busiest(self) -> Optional[int]:
+        """The category's channel with the most, if exactly one has the most."""
+        if not self.is_category or not self.per_channel:
+            return None
+        top = max(self.per_channel.values())
+        leaders = [cid for cid, n in self.per_channel.items() if n == top]
+        return leaders[0] if top and len(leaders) == 1 else None
+
+
+@dataclass
 class Stats:
-    messages: int = 0                                   # in channels everyone can see, people only
+    messages: int = 0                                   # every counted channel, people only
     busiest: Optional[tuple[int, int]] = None           # (channel id, messages)
     top_message: Optional[tuple[str, int, int]] = None  # (jump url, reactions, channel id)
     new_members: int = 0                                # joined the Discord server
     guild_joins: list[tuple[str, int]] = field(default_factory=list)          # (guild label, players)
     roster: list[tuple[str, int, int]] = field(default_factory=list)          # (guild label, joined, left)
-    pictures: int = 0
-    garden_channel: Optional[int] = None
-    videos: int = 0
-    videos_channel: Optional[int] = None
+    watches: list[WatchCount] = field(default_factory=list)
     channel_names: dict[int, str] = field(default_factory=dict)              # for Gemini; never mentions
 
 
@@ -135,9 +152,26 @@ def plural(n: int, word: str, many: Optional[str] = None) -> str:
 
 @dataclass
 class Line:
-    key: str      # also the quip's key
-    text: str     # the fact, with the bot's own numbers and mentions
-    count: int    # for picking a quip that fits the size of the number
+    key: str                     # unique in the report; Gemini's quip key
+    text: str                    # the fact, with the bot's own numbers and mentions
+    count: int                   # for picking a quip that fits the size of the number
+    quip_kind: Optional[str] = None   # which built-in quips fit, when not the key itself (watches)
+
+
+WATCH_TEXT = {
+    "pictures": ("📸", "new picture", "new pictures"),
+    "videos": ("🎬", "video shared", "videos shared"),
+    "messages": ("💬", "message", "messages"),
+}
+
+
+def watch_line(n: int, watch: WatchCount) -> Line:
+    emoji, one, many = WATCH_TEXT[watch.kind]
+    where = f"**{watch.name}**" if watch.is_category else f"<#{watch.target_id}>"
+    text = f"{emoji} **{watch.count}** {one if watch.count == 1 else many} in {where}"
+    if watch.busiest is not None:
+        text += f" (most in <#{watch.busiest}>)"
+    return Line(f"watch{n}", text, watch.count, quip_kind=watch.kind)
 
 
 def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> list[Line]:
@@ -162,12 +196,9 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
             parts.append(f"{label} {change}")
         total = sum(j + l for _, j, l in stats.roster)
         lines.append(Line("roster", "🧭 In-game roster changes: " + ", ".join(parts), total))
-    if stats.pictures and stats.garden_channel:
-        lines.append(Line("pictures", f"📸 **{stats.pictures}** new {'picture' if stats.pictures == 1 else 'pictures'} "
-                                      f"in <#{stats.garden_channel}>", stats.pictures))
-    if stats.videos and stats.videos_channel:
-        lines.append(Line("videos", f"🎬 **{stats.videos}** {'video' if stats.videos == 1 else 'videos'} shared in "
-                                    f"<#{stats.videos_channel}>", stats.videos))
+    for n, watch in enumerate(stats.watches, 1):
+        if watch.count:
+            lines.append(watch_line(n, watch))
     if stats.busiest:
         channel_id, count = stats.busiest
         lines.append(Line("busiest", f"🔥 <#{channel_id}> was the busiest channel ({plural(count, 'message')})", count))
@@ -201,12 +232,16 @@ QUIPS: dict[str, list[tuple[int, str]]] = {
         (1, "The snow drifts shift a little in game."), (1, "Some footprints in, some footprints out."),
     ],
     "pictures": [
-        (1, "The Glacial Garden grew a new frost-flower."), (1, "Fresh snapshots for the gallery."),
-        (5, "The Garden is in full winter bloom."),
+        (1, "A new frost-flower for the gallery."), (1, "Fresh snapshots for the gallery."),
+        (5, "The garden is in full winter bloom."),
     ],
     "videos": [
         (1, "Put the kettle on and give them a listen."), (1, "Your watch-later list is shivering."),
         (5, "Enough to see you through a whole snowstorm."),
+    ],
+    "messages": [
+        (1, "A few footprints in the fresh snow."), (1, "Somebody kept the fire going."),
+        (50, "A busy little igloo."), (50, "The snowball fight is still going."),
     ],
     "busiest": [
         (0, "The warmest spot in the Arctic."), (0, "Everyone huddled around the fire there."),
@@ -236,7 +271,7 @@ def builtin_quips(lines: list[Line], today: date) -> dict[str, Any]:
         if line.key == "activity":
             fitting = list(ACTIVITY_QUIPS[min(line.count, len(ACTIVITY_QUIPS) - 1)])
         else:
-            fitting = [text for least, text in QUIPS.get(line.key, []) if line.count >= least]
+            fitting = [text for least, text in QUIPS.get(line.quip_kind or line.key, []) if line.count >= least]
         if fitting:
             quips[line.key] = rng.choice(fitting)
     opener = WEEKDAY_OPENERS.get(today.weekday()) or rng.choice(OPENERS)
@@ -278,6 +313,11 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
             facts["guild_joins"] = {label: n for label, n in stats.guild_joins}
         elif line.key == "roster":
             facts["roster"] = {label: {"joined": j, "left": l} for label, j, l in stats.roster}
+        elif line.quip_kind is not None:
+            watch = stats.watches[int(line.key.removeprefix("watch")) - 1]
+            facts[line.key] = {"counts": {"pictures": "pictures posted", "videos": "videos and links shared",
+                                          "messages": "messages"}[watch.kind],
+                               "where": watch.name, "count": watch.count}
         else:
             facts[line.key] = line.count
     holiday = HOLIDAYS.get((today.month, today.day))

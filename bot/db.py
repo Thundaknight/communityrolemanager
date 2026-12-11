@@ -329,7 +329,9 @@ _SCHEMA_V16 = "ALTER TABLE ladder ADD COLUMN inactive_since TEXT;"
 _SCHEMA_V17 = "ALTER TABLE ladder ADD COLUMN demoted_at TEXT;"
 
 # v18: the daily Weather Report. `weather` holds one row of settings per Discord server; `thresholds` are the
-# message counts (comma separated, rising) where the activity reading turns warmer. `roster_changes` keeps
+# message counts (comma separated, rising) where the activity reading turns warmer; `excluded` is a JSON list of
+# extra channel or category ids left out of the overall count. `weather_watches` are the channels or categories
+# that get their own line (pictures, videos and links, or messages). `roster_changes` keeps
 # how many characters joined and left each guild in game at the last daily roster check, and on which day
 # (Pacific), so the report can say so without repeating the check.
 _SCHEMA_V18 = """
@@ -337,10 +339,16 @@ CREATE TABLE weather (
     server_id         INTEGER PRIMARY KEY,
     enabled           INTEGER NOT NULL DEFAULT 0,
     channel_id        INTEGER,
-    garden_channel_id INTEGER,
-    videos_channel_id INTEGER,
     ai_quips          INTEGER NOT NULL DEFAULT 1,
-    thresholds        TEXT    NOT NULL DEFAULT '25,100,300,750'
+    thresholds        TEXT    NOT NULL DEFAULT '25,100,300,750',
+    excluded          TEXT    NOT NULL DEFAULT '[]'
+);
+CREATE TABLE weather_watches (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages')),
+    UNIQUE (server_id, target_id, kind)
 );
 CREATE TABLE roster_changes (
     guild_id   INTEGER PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,
@@ -357,9 +365,9 @@ MIGRATIONS = {
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
-    "enabled": 0, "channel_id": None, "garden_channel_id": None, "videos_channel_id": None,
-    "ai_quips": 1, "thresholds": "25,100,300,750",
+    "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
 }
+WATCH_KINDS = ("pictures", "videos", "messages")
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -610,6 +618,20 @@ class Database:
             f"INSERT INTO weather (server_id, {cols}) VALUES (?, {marks}) ON CONFLICT(server_id) DO UPDATE SET {sets}",
             (server_id, *fields.values()),
         )
+
+    async def list_watches(self, server_id: int) -> list[aiosqlite.Row]:
+        return await self._all("SELECT * FROM weather_watches WHERE server_id = ? ORDER BY id", (server_id,))
+
+    async def add_watch(self, server_id: int, target_id: int, kind: str) -> int:
+        """Raises sqlite3.IntegrityError if that channel or category already has this watch."""
+        if kind not in WATCH_KINDS:
+            raise ValueError(f"unknown watch kind {kind}")
+        return await self._run(
+            "INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, ?, ?)", (server_id, target_id, kind)
+        )
+
+    async def remove_watch(self, server_id: int, watch_id: int) -> int:
+        return await self._count("DELETE FROM weather_watches WHERE server_id = ? AND id = ?", (server_id, watch_id))
 
     async def new_guild_members(self, server_id: int, start: str, end: str) -> list[aiosqlite.Row]:
         """Players approved or added by an officer between two UTC ISO times, counted per guild.

@@ -62,12 +62,20 @@ class Text(FakeChannel):
         return gen()
 
 
+def category(guild, id, name, channels):
+    cat = SimpleNamespace(id=id, name=name, type=discord.ChannelType.category, text_channels=list(channels), position=0)
+    guild.channels[id] = cat
+    guild.categories.append(cat)
+    return cat
+
+
 def weather_env():
     env = Env()
     g = env.guild
     g.name = "Arctic Academy"
     g.text_channels = []
     g.default_role = SimpleNamespace(id=SERVER)
+    g.categories = []
     return env
 
 
@@ -103,19 +111,29 @@ def test_thresholds_are_checked():
 
 def test_lines_leave_out_empty_numbers():
     assert weather.build_lines(weather.Stats()) == []
+    watches = [
+        weather.WatchCount("pictures", 5, "glacial", count=3),
+        weather.WatchCount("videos", 6, "music", count=0),                                   # nothing: left out
+        weather.WatchCount("messages", 700, "Glacial Garden", True, 5, {1: 3, 2: 2}),
+        weather.WatchCount("messages", 701, "LFG", True, 4, {1: 2, 2: 2}),                   # a tie: nobody named
+    ]
     stats = weather.Stats(messages=120, new_members=1, guild_joins=[("SNOW (STFC)", 2)],
-                          roster=[("SNOW (STFC)", 2, 0), ("Wardens (WoW)", 0, 1)], pictures=3, garden_channel=5,
-                          videos=0, videos_channel=6, busiest=(7, 80), top_message=("https://x/1", 4, 7))
+                          roster=[("SNOW (STFC)", 2, 0), ("Wardens (WoW)", 0, 1)], watches=watches,
+                          busiest=(7, 80), top_message=("https://x/1", 4, 7))
     lines = weather.build_lines(stats)
-    assert [l.key for l in lines] == ["activity", "new_members", "guild_joins", "roster", "pictures", "busiest", "top_message"]
+    assert [l.key for l in lines] == ["activity", "new_members", "guild_joins", "roster", "watch1", "watch3", "watch4",
+                                      "busiest", "top_message"]
+    assert [l.quip_kind for l in lines][4:7] == ["pictures", "messages", "messages"]
     text = "\n".join(l.text for l in lines)
     assert "🌨️ **-14°C, Crisp**: 120 messages" in text and "120 messages" in text
     assert "**1** new member joined" in text and "**2** players officially joined a guild: SNOW (STFC) 2" in text
     assert "SNOW (STFC) +2, Wardens (WoW) −1" in text
-    assert "**3** new pictures in <#5>" in text and "<#7> was the busiest channel (80 messages)" in text
+    assert "📸 **3** new pictures in <#5>\n" in text and "<#7> was the busiest channel (80 messages)" in text
+    assert "💬 **5** messages in **Glacial Garden** (most in <#1>)" in text
+    assert "💬 **4** messages in **LFG**\n" in text
     assert "(4 reactions) in <#7>: [jump to it](https://x/1)" in text
-    # A Garden count with no Garden channel set isn't shown.
-    assert weather.build_lines(weather.Stats(pictures=3)) == []
+    one = weather.WatchCount("videos", 6, "music", count=1)
+    assert weather.build_lines(weather.Stats(watches=[one]))[0].text == "🎬 **1** video shared in <#6>"
 
 
 def test_builtin_quips_fit_the_numbers_and_repeat_per_day():
@@ -211,52 +229,70 @@ async def report_world():
     g = env.guild
     g.members = {}
     joined = [YESTERDAY, YESTERDAY, NOW, YESTERDAY - datetime.timedelta(days=3)]
-    g_members = [SimpleNamespace(bot=False, joined_at=j) for j in joined] + [SimpleNamespace(bot=True, joined_at=YESTERDAY)]
+    members = [SimpleNamespace(bot=False, joined_at=j) for j in joined] + [SimpleNamespace(bot=True, joined_at=YESTERDAY)]
     general = Text(g, 501, "general-chat", messages=[
         msg(mid=1, reactions=2), msg(mid=2, reactions=5), msg(mid=3, reactions=5), msg(bot=True, reactions=9),
         msg(system=True), msg(when=NOW),
     ])
     Text(g, 502, "staff", public=False, messages=[msg(reactions=50)] * 4)
-    garden = Text(g, 503, "glacial-garden", messages=[msg(files=("a.png", "b.png")), msg(files=("c.gif",))])
-    videos = Text(g, 504, "music-and-videos", public=False, messages=[msg(content="https://youtu.be/a https://youtu.be/b")])
+    snaps = Text(g, 503, "snowscapes", messages=[msg(files=("a.png", "b.png")), msg(files=("c.gif",))])
+    pets = Text(g, 506, "frosty-pets", messages=[msg(files=("d.jpg",))])
+    category(g, 700, "Glacial Garden", [snaps, pets])
+    Text(g, 504, "music-and-videos", public=False, messages=[msg(content="https://youtu.be/a https://youtu.be/b")])
     Text(g, 505, "locked", messages=[msg()] * 9, readable=False)
-    env.bot.guilds = [g]
+    await env.db.add_watch(SERVER, 700, "pictures")
+    await env.db.add_watch(SERVER, 504, "videos")
     env.bot.intents = SimpleNamespace(message_content=True)
     env.bot.get_cog = lambda name: None
-    return env, g, g_members, general, garden, videos
+    server = SimpleNamespace(**{**g.__dict__, "members": members, "get_channel": g.get_channel})
+    env.bot.guilds = [server]
+    return env, g, server, general
 
 
-def test_gather_counts_public_channels_only():
+def test_gather_counts_everything_but_staff_channels():
     async def go():
-        env, g, members, general, garden, videos = await report_world()
+        env, g, server, general = await report_world()
         _, start, end = weather.report_window(NOW)
-        settings = {**await env.db.get_weather(SERVER), "garden_channel_id": 503, "videos_channel_id": 504}
-        stats = await gather(env.bot, SimpleNamespace(**{**g.__dict__, "members": members}), settings, start, end)
+        stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
         assert stats.new_members == 2                               # bots, today and last week left out
-        assert stats.messages == 3 + 2                              # general (people, yesterday) + garden; not staff/videos/locked
-        assert stats.busiest == (501, 3)
+        # Every readable channel: general 3, staff 4, Garden 2 + 1, videos 1. Not the locked one.
+        assert stats.messages == 3 + 4 + 3 + 1
+        assert stats.busiest == (501, 3)                            # staff (4) is private, so never named
         assert stats.top_message == (f"https://discord.com/channels/{SERVER}/x/2", 5, 501)   # first of the tie
-        assert stats.pictures == 3 and stats.videos == 2            # the videos channel counts though it's private
-        assert 502 not in stats.channel_names                       # staff never named
+        assert 502 not in stats.channel_names and 504 not in stats.channel_names
+        garden, videos = stats.watches
+        assert (garden.name, garden.is_category, garden.count, garden.busiest) == ("Glacial Garden", True, 4, 503)
+        assert (videos.count, videos.is_category, videos.busiest) == (2, False, None)   # private, still watched
+
+        # Officer and applications channels, the audit log and the exclude list are left out of the total,
+        # but a watched channel is still counted for its own line.
+        await env.db.add_game(SERVER, "STFC", "stfc")
+        game = (await env.db.get_game(SERVER, "STFC"))["id"]
+        gid = await env.db.add_guild(SERVER, game, "SNOW", 10, 20)
+        await env.db.update_guild(gid, officer_channel_id=502, applications_channel_id=506)
+        await env.db.set_setting(SERVER, "audit_channel_id", 504)
+        await env.db.set_weather(SERVER, excluded=json.dumps([700]))           # a category: all its channels
+        stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
+        assert stats.messages == 3
+        assert [w.count for w in stats.watches] == [4, 2]
     run(go())
 
 
 def test_daily_post_and_test_post(monkeypatch):
     async def go():
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-        env, g, members, general, garden, videos = await report_world()
-        server = SimpleNamespace(**{**g.__dict__, "members": members})
-        server.get_channel = g.get_channel
+        env, g, server, general = await report_world()
         cog = WeatherReport(env.bot)
         assert await cog.post(server, now=NOW) == "The Weather Report is off."
-        await env.db.set_weather(SERVER, enabled=1, channel_id=501, garden_channel_id=503)
+        await env.db.set_weather(SERVER, enabled=1, channel_id=501)
         assert "Posted the report in #general-chat" in await cog.post(server, now=NOW)
         content, kwargs = general.sent[-1]
         embed = kwargs["embed"]
         assert content is None and kwargs["allowed_mentions"].everyone is False and kwargs["allowed_mentions"].users is False
         assert embed.title == weather.TITLE and "Today is **Friday December 11th 2026**" in embed.description
-        assert "**3** new pictures in <#503>" in embed.description and "Report for Thursday, December 10" in embed.footer.text
-        assert embed.colour.value == 0x7FD3F7
+        assert "📸 **4** new pictures in **Glacial Garden** (most in <#503>)" in embed.description
+        assert "🎬 **2** videos shared in <#504>" in embed.description
+        assert "Report for Thursday, December 10" in embed.footer.text and embed.colour.value == 0x7FD3F7
 
         # A quiet day: nothing is posted.
         for ch in g.text_channels:
@@ -328,8 +364,9 @@ async def settings_world():
         ch.history = Text.history.__get__(ch)
         g.text_channels.append(ch)
     Text(g, 600, "general-chat")
-    Text(g, 601, "glacial-garden")
+    garden = Text(g, 601, "glacial-garden")
     Text(g, 602, "new-panel")
+    category(g, 700, "Glacial Garden", [garden])
     roles = {10: ("Member", 3), 20: ("Officer", 4), 30: ("Officer+", 5), 11: ("New Member", 2), 77: ("Admins", 6)}
     for rid, (name, pos) in roles.items():
         r = g.role(rid)
@@ -402,25 +439,57 @@ def test_settings_save_server_and_weather():
         assert s["audit_channel_id"] == 600 and s["admin_role_id"] == 77
         assert "(via the web page)" in (await env.db.recent_audit(SERVER, 1))[0]["target"]
 
-        base = {"csrf": csrf, "channel": "", "garden_channel": "", "videos_channel": "", "thresholds": "25,100,300,750"}
+        base = {"csrf": csrf, "channel": "", "thresholds": "25,100,300,750"}
         r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1"})
         assert "Pick a report channel" in await r.text() and not (await env.db.get_weather(SERVER))["enabled"]
         r = await client.post(f"/settings/{SERVER}/weather", data={**base, "thresholds": "5,4,3,2"})
         assert "bigger than the one before" in await r.text()
         r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1", "channel": "600",
-                                                                   "garden_channel": "601", "ai_quips": "1",
-                                                                   "thresholds": "10, 50, 200, 500"})
+                                                                   "ai_quips": "1", "thresholds": "10, 50, 200, 500"})
         text = await r.text()
         assert "Saved." in text and "Report channel: #general-chat" in text
         w = await env.db.get_weather(SERVER)
-        assert (w["enabled"], w["channel_id"], w["garden_channel_id"], w["ai_quips"], w["thresholds"]) == \
-            (1, 600, 601, 1, "10,50,200,500")
+        assert (w["enabled"], w["channel_id"], w["ai_quips"], w["thresholds"]) == (1, 600, 1, "10,50,200,500")
         r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1", "channel": "600",
-                                                                   "garden_channel": "601", "ai_quips": "1",
-                                                                   "thresholds": "10,50,200,500"})
+                                                                   "ai_quips": "1", "thresholds": "10,50,200,500"})
         assert "Nothing changed." in await r.text()
         r = await client.post(f"/settings/{SERVER}/weather/test", data={"csrf": csrf})
         assert "Nothing to report" in await r.text() or "Posted the report" in await r.text()
+        await client.close()
+    run(go())
+
+
+def test_settings_watches_and_exclusions():
+    async def go():
+        env, row, g, server = await settings_world()
+        client, csrf = await logged_in(env, env.admin.id)
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
+        assert "📁 Glacial Garden (category)" in text and "Nothing watched yet." in text
+        assert "#officers (SNOW officer)" in text and "#apps (SNOW applications)" in text      # always left out
+
+        post = lambda path, **data: client.post(f"/settings/{SERVER}/weather/{path}", data={"csrf": csrf, **data})
+        assert "Pick a channel or category" in await (await post("watch", target="", kind="pictures")).text()
+        assert "Pick what to count" in await (await post("watch", target="700", kind="smiles")).text()
+        text = await (await post("watch", target="700", kind="pictures")).text()
+        assert "Watching 📁 Glacial Garden: pictures." in text
+        assert "already counts pictures" in await (await post("watch", target="700", kind="pictures")).text()
+        assert "Watching #general-chat: messages." in await (await post("watch", target="600", kind="messages")).text()
+        watches = await env.db.list_watches(SERVER)
+        assert [(w["target_id"], w["kind"]) for w in watches] == [(700, "pictures"), (600, "messages")]
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
+        assert "📁 Glacial Garden</td><td>Pictures" in text
+        text = await (await post("watch/remove", id=str(watches[1]["id"]))).text()
+        assert "Stopped watching #general-chat (messages)." in text
+        assert "already removed" in await (await post("watch/remove", id=str(watches[1]["id"]))).text()
+
+        assert "now left out" in await (await post("exclude", target="602")).text()
+        assert "already left out" in await (await post("exclude", target="602")).text()
+        assert "now left out" in await (await post("exclude", target="700")).text()
+        assert json.loads((await env.db.get_weather(SERVER))["excluded"]) == [602, 700]
+        assert "counts towards the overall count again" in await (await post("exclude/remove", target="602")).text()
+        assert json.loads((await env.db.get_weather(SERVER))["excluded"]) == [700]
+        actions = [a["action"] for a in await env.db.recent_audit(SERVER, 10)]
+        assert "Weather Report watch added" in actions and "Weather Report: left out of the count" in actions
         await client.close()
     run(go())
 

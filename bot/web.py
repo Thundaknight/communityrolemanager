@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -42,6 +43,7 @@ from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
 from .level60 import entry_key
+from .cogs.weather import is_category, parse_ids
 from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
@@ -272,6 +274,10 @@ class WebApp:
             web.post("/settings/{sid}/server", self.save_server),
             web.post("/settings/{sid}/weather", self.save_weather),
             web.post("/settings/{sid}/weather/test", self.test_weather),
+            web.post("/settings/{sid}/weather/watch", self.add_watch),
+            web.post("/settings/{sid}/weather/watch/remove", self.remove_watch),
+            web.post("/settings/{sid}/weather/exclude", self.add_exclude),
+            web.post("/settings/{sid}/weather/exclude/remove", self.remove_exclude),
             web.post("/settings/{sid}/guild/{gid}", self.save_guild),
         ])
         self.runner: Optional[web.AppRunner] = None
@@ -674,7 +680,7 @@ class WebApp:
         if not has_key:
             notes.append("No <code>GEMINI_API_KEY</code> is set, so the built-in quips are used.")
         if intents is not None and not intents.message_content:
-            notes.append("The Message Content intent is off, so pictures and videos can't be counted.")
+            notes.append("The Message Content intent is off, so pictures and links can't be counted.")
         bands = " · ".join(e(c) for c in CONDITIONS)
         return (
             '<p class="muted">Posts yesterday\'s activity every morning at 8:30 Pacific, as a snowy weather report. '
@@ -685,10 +691,6 @@ class WebApp:
             + field("Post the report", "", checkbox("enabled", w["enabled"], "On"))
             + field("Report channel", "Usually #general-chat.",
                     select("channel", channels, w["channel_id"], blank="not set"))
-            + field("Glacial Garden channel", "Pictures posted here are counted.",
-                    select("garden_channel", channels, w["garden_channel_id"], blank="not counted"))
-            + field("Videos channel", "Links and video files posted here are counted.",
-                    select("videos_channel", channels, w["videos_channel_id"], blank="not counted"))
             + field("AI quips", "Gemini writes fresh quips each day (it only sees counts and channel names).",
                     checkbox("ai_quips", w["ai_quips"], "On"))
             + field("Activity thresholds", f"Messages yesterday where the reading turns warmer: {bands}.",
@@ -698,6 +700,8 @@ class WebApp:
             f'<input type="hidden" name="csrf" value="{csrf}">'
             '<button class="plain">Send a test report now</button> '
             '<span class="muted">Posts yesterday\'s report in the audit log channel.</span></form>'
+            + await self._watch_section(server, csrf)
+            + await self._exclude_section(server, csrf, w)
         )
 
     async def _guilds_tab(self, server, csrf: str, wanted: str) -> str:
@@ -807,8 +811,6 @@ class WebApp:
         form = await self._form(request, session)
         try:
             channel = self._channel_or_none(server, form, "channel")
-            garden = self._channel_or_none(server, form, "garden_channel")
-            videos = self._channel_or_none(server, form, "videos_channel")
             thresholds = parse_thresholds(form.get("thresholds", ""))
         except (BotError, ValueError) as exc:
             raise self._back(server, "weather", str(exc))
@@ -817,15 +819,9 @@ class WebApp:
             raise self._back(server, "weather", "Pick a report channel before turning the report on. Nothing was saved.")
         if channel is not None and (problem := post_problem(channel, server.me)):
             raise self._back(server, "weather", plain(problem, server) + " Nothing was saved.")
-        warnings = []
-        for ch in (garden, videos):
-            if ch is not None:
-                perms = ch.permissions_for(server.me)
-                if not (perms.view_channel and perms.read_message_history):
-                    warnings.append(f"I can't read #{ch.name}. I need View Channel and Read Message History there.")
+        warnings: list[str] = []
         new = {
             "enabled": int(enabled), "channel_id": channel.id if channel else None,
-            "garden_channel_id": garden.id if garden else None, "videos_channel_id": videos.id if videos else None,
             "ai_quips": int(form.get("ai_quips") == "1"), "thresholds": ",".join(str(t) for t in thresholds),
         }
         old = await self.bot.db.get_weather(server.id)
@@ -836,6 +832,140 @@ class WebApp:
         summary = "\n".join(f"{WEATHER_LABELS[k]}: {describe_weather(server, k, v)}" for k, v in changed.items())
         await audit(self.bot, server, member, "Weather Report settings changed", "", summary + VIA)
         raise self._back(server, "weather", report(["Saved.", *summary.split("\n")], warnings, server))
+
+    async def _watch_section(self, server, csrf: str) -> str:
+        rows = []
+        for w in await self.bot.db.list_watches(server.id):
+            rows.append(
+                f"<tr><td>{e(describe_target(server, w['target_id']))}</td><td>{e(WATCH_LABELS[w['kind']])}</td><td>"
+                f'<form class="inline" method="post" action="/settings/{server.id}/weather/watch/remove">'
+                f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{w["id"]}">'
+                '<button class="warn">Remove</button></form></td></tr>'
+            )
+        if not rows:
+            rows.append('<tr><td colspan="3" class="muted">Nothing watched yet.</td></tr>')
+        kinds = "".join(f'<option value="{k}">{e(v)}</option>' for k, v in WATCH_LABELS.items())
+        return (
+            "<h2>Watched channels</h2>"
+            '<p class="muted">Each gets its own line in the report, named after the channel or category. For a category, '
+            "every text channel in it is counted (channels added later too), and the busiest one is named.</p>"
+            "<table><tr><th>Channel or category</th><th>Counts</th><th></th></tr>" + "".join(rows) + "</table>"
+            f'<form method="post" action="/settings/{server.id}/weather/watch">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            + select("target", target_options(server), None, blank="pick a channel or category")
+            + f' <select name="kind">{kinds}</select> <button>Add</button></form>'
+        )
+
+    async def _exclude_section(self, server, csrf: str, w) -> str:
+        always = []
+        for r in await self.bot.db.list_guilds(server.id):
+            for col, what in (("officer_channel_id", "officer"), ("applications_channel_id", "applications")):
+                if r[col]:
+                    always.append(f"{describe_target(server, r[col])} ({e(r['name'])} {what})")
+        audit_id = (await self.bot.db.get_settings(server.id))["audit_channel_id"]
+        if audit_id:
+            always.append(f"{describe_target(server, audit_id)} (audit log)")
+        rows = []
+        for target_id in parse_ids(w["excluded"]):
+            rows.append(
+                f"<tr><td>{e(describe_target(server, target_id))}</td><td>"
+                f'<form class="inline" method="post" action="/settings/{server.id}/weather/exclude/remove">'
+                f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="target" value="{target_id}">'
+                '<button class="plain">Count it again</button></form></td></tr>'
+            )
+        if not rows:
+            rows.append('<tr><td colspan="2" class="muted">Nothing else excluded.</td></tr>')
+        return (
+            "<h2>Left out of the overall count</h2>"
+            '<p class="muted">Every text channel the bot can read counts towards the activity reading, except these. '
+            "The busiest channel and most reacted message only ever come from channels everyone can see.</p>"
+            f'<p class="muted">Always left out: {e(", ".join(always)) or "nothing yet"}.</p>'
+            "<table><tr><th>Also left out</th><th></th></tr>" + "".join(rows) + "</table>"
+            f'<form method="post" action="/settings/{server.id}/weather/exclude">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            + select("target", target_options(server), None, blank="pick a channel or category")
+            + " <button>Leave out</button></form>"
+        )
+
+    def _target(self, server, form):
+        """The channel or category picked in a watch or exclude form."""
+        value = str(form.get("target", "")).strip()
+        target = server.get_channel(int(value)) if value.isdigit() else None
+        if target is None or not (target in getattr(server, "text_channels", []) or target in getattr(server, "categories", [])):
+            raise BotError("Pick a channel or category first.")
+        return target
+
+    async def add_watch(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        kind = str(form.get("kind", ""))
+        try:
+            target = self._target(server, form)
+            if kind not in WATCH_LABELS:
+                raise BotError("Pick what to count.")
+        except BotError as exc:
+            raise self._back(server, "weather", str(exc))
+        try:
+            await self.bot.db.add_watch(server.id, target.id, kind)
+        except sqlite3.IntegrityError:
+            raise self._back(server, "weather", f"{describe_target(server, target.id)} already counts {WATCH_LABELS[kind].lower()}.")
+        name = describe_target(server, target.id)
+        await audit(self.bot, server, member, "Weather Report watch added", name, WATCH_LABELS[kind] + VIA)
+        warnings = [f"I can't read #{c.name}. I need View Channel and Read Message History there."
+                    for c in (target.text_channels if target in getattr(server, "categories", []) else [target])
+                    if not readable(c, server.me)]
+        raise self._back(server, "weather", report([f"Watching {name}: {WATCH_LABELS[kind].lower()}."], warnings, server))
+
+    async def remove_watch(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        watch_id = str(form.get("id", ""))
+        watch = next((w for w in await self.bot.db.list_watches(server.id) if str(w["id"]) == watch_id), None)
+        if watch is None:
+            raise self._back(server, "weather", "That watch was already removed.")
+        await self.bot.db.remove_watch(server.id, watch["id"])
+        name = describe_target(server, watch["target_id"])
+        await audit(self.bot, server, member, "Weather Report watch removed", name, WATCH_LABELS[watch["kind"]] + VIA)
+        raise self._back(server, "weather", f"Stopped watching {name} ({WATCH_LABELS[watch['kind']].lower()}).")
+
+    async def add_exclude(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        try:
+            target = self._target(server, form)
+        except BotError as exc:
+            raise self._back(server, "weather", str(exc))
+        ids = parse_ids((await self.bot.db.get_weather(server.id))["excluded"])
+        name = describe_target(server, target.id)
+        if target.id in ids:
+            raise self._back(server, "weather", f"{name} is already left out.")
+        await self.bot.db.set_weather(server.id, excluded=json.dumps(ids + [target.id]))
+        await audit(self.bot, server, member, "Weather Report: left out of the count", name, VIA.strip())
+        raise self._back(server, "weather", f"{name} is now left out of the overall count.")
+
+    async def remove_exclude(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        value = str(form.get("target", ""))
+        ids = parse_ids((await self.bot.db.get_weather(server.id))["excluded"])
+        if not value.isdigit() or int(value) not in ids:
+            raise self._back(server, "weather", "That was already counted again.")
+        await self.bot.db.set_weather(server.id, excluded=json.dumps([i for i in ids if i != int(value)]))
+        name = describe_target(server, int(value))
+        await audit(self.bot, server, member, "Weather Report: counted again", name, VIA.strip())
+        raise self._back(server, "weather", f"{name} counts towards the overall count again.")
 
     async def test_weather(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
@@ -909,8 +1039,9 @@ ROLE_LABELS = {"member_role_id": "Member role", "officer_role_id": "Officer role
                "officer_plus_role_id": "Officer+ role", "initiate_role_id": "Initiate role"}
 CHANNEL_LABELS = {"applications_channel_id": "Applications", "welcome_channel_id": "Welcome",
                   "officer_channel_id": "Officer"}
-WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "garden_channel_id": "Glacial Garden channel",
-                  "videos_channel_id": "Videos channel", "ai_quips": "AI quips", "thresholds": "Activity thresholds"}
+WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "ai_quips": "AI quips",
+                  "thresholds": "Activity thresholds"}
+WATCH_LABELS = {"pictures": "Pictures", "videos": "Videos and links", "messages": "Messages"}
 _MENTION = re.compile(r"<(#|@&|@!?)(\d+)>")
 
 
@@ -940,6 +1071,25 @@ def describe_weather(server, key: str, value) -> str:
         channel = server.get_channel(value) if value else None
         return f"#{channel.name}" if channel is not None else "not set"
     return str(value)
+
+
+def describe_target(server, target_id: int) -> str:
+    """"📁 Glacial Garden" for a category, "#general-chat" for a channel."""
+    target = server.get_channel(target_id)
+    if target is None:
+        return f"missing ({target_id})"
+    return f"📁 {target.name}" if is_category(target) else f"#{target.name}"
+
+
+def readable(channel, me) -> bool:
+    perms = channel.permissions_for(me)
+    return bool(perms.view_channel and perms.read_message_history)
+
+
+def target_options(server) -> list[tuple[int, str]]:
+    """Categories first, then text channels."""
+    categories = sorted(getattr(server, "categories", []), key=lambda c: c.position)
+    return [(c.id, f"📁 {c.name} (category)") for c in categories] + channel_options(server)
 
 
 def channel_options(server) -> list[tuple[int, str]]:
