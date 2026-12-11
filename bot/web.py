@@ -908,10 +908,13 @@ class WebApp:
                 raise BotError("Pick what to count.")
         except BotError as exc:
             raise self._back(server, "weather", str(exc))
+        if any(w["target_id"] == target.id and w["kind"] == kind for w in await self.bot.db.list_watches(server.id)):
+            raise self._back(server, "weather", f"{describe_target(server, target.id)} already counts {WATCH_LABELS[kind].lower()}.")
         try:
             await self.bot.db.add_watch(server.id, target.id, kind)
-        except sqlite3.IntegrityError:
-            raise self._back(server, "weather", f"{describe_target(server, target.id)} already counts {WATCH_LABELS[kind].lower()}.")
+        except sqlite3.Error:
+            log.exception("Weather Report: couldn't save a watch (%s, %s)", target.id, kind)
+            raise self._back(server, "weather", "Couldn't save that watch: the database refused it. It has been logged.")
         name = describe_target(server, target.id)
         await audit(self.bot, server, member, "Weather Report watch added", name, WATCH_LABELS[kind] + VIA)
         warnings = [f"I can't read #{c.name}. I need View Channel and Read Message History there."

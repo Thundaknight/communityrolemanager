@@ -585,3 +585,29 @@ def test_upgrade_from_the_first_weather_report(tmp_path):
         assert (await db.get_weather(SERVER))["excluded"] == "[502]"
         await db.close()
     run(go())
+
+
+def test_upgrade_lets_older_watch_tables_count_all(tmp_path):
+    """A database whose watch table was made before "all" existed (v19) accepts "all" after the upgrade,
+    and keeps its watches."""
+    import aiosqlite
+    import sqlite3
+    from bot.db import MIGRATIONS, Database
+
+    async def go():
+        path = str(tmp_path / "bot.db")
+        async with aiosqlite.connect(path) as conn:
+            for version in range(1, 20):
+                await conn.executescript(MIGRATIONS[version])
+                await conn.execute(f"PRAGMA user_version = {version}")
+            await conn.execute("INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, 700, 'pictures')",
+                               (SERVER,))
+            with pytest.raises(sqlite3.IntegrityError):
+                await conn.execute("INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, 700, 'all')",
+                                   (SERVER,))
+            await conn.commit()
+        db = await Database.open(path)
+        await db.add_watch(SERVER, 700, "all")
+        assert [(w["target_id"], w["kind"]) for w in await db.list_watches(SERVER)] == [(700, "pictures"), (700, "all")]
+        await db.close()
+    run(go())

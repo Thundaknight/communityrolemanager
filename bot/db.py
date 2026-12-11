@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -350,7 +350,7 @@ CREATE TABLE roster_changes (
 );
 """
 
-# v19: watched channels and categories (pictures, videos and links, messages, or all three) replace the single Garden and videos channels, which become the first
+# v19: watched channels and categories (pictures, videos and links, or messages) replace the single Garden and videos channels, which become the first
 # watches (their columns stay, unused: dropping a column needs a newer SQLite than some images have).
 # `weather.excluded` is a JSON list of extra channel or category ids left out of the overall count.
 _SCHEMA_V19 = """
@@ -358,7 +358,7 @@ CREATE TABLE weather_watches (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     server_id INTEGER NOT NULL,
     target_id INTEGER NOT NULL,
-    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages', 'all')),
+    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages')),
     UNIQUE (server_id, target_id, kind)
 );
 INSERT INTO weather_watches (server_id, target_id, kind)
@@ -368,10 +368,25 @@ INSERT INTO weather_watches (server_id, target_id, kind)
 ALTER TABLE weather ADD COLUMN excluded TEXT NOT NULL DEFAULT '[]';
 """
 
+# v20: watches can also count "all" (pictures, videos and links, and messages on one line). SQLite can't change
+# a CHECK constraint, so the table is rebuilt; every watch is kept.
+_SCHEMA_V20 = """
+CREATE TABLE weather_watches_new (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind      TEXT    NOT NULL CHECK (kind IN ('pictures', 'videos', 'messages', 'all')),
+    UNIQUE (server_id, target_id, kind)
+);
+INSERT INTO weather_watches_new (id, server_id, target_id, kind) SELECT id, server_id, target_id, kind FROM weather_watches;
+DROP TABLE weather_watches;
+ALTER TABLE weather_watches_new RENAME TO weather_watches;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
