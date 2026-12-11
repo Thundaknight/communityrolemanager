@@ -43,7 +43,7 @@ from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
 from .level60 import entry_key
-from .cogs.weather import is_category, parse_ids
+from .cogs.weather import is_category, is_hidden, parse_ids
 from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
@@ -177,7 +177,7 @@ nav.tabs a.active{background:#16212c;color:#bfe6ff;border:1px solid #2b3a48;bord
 nav.tabs.sub{border-bottom:0} nav.tabs.sub a.active{border-bottom-color:#2b3a48;border-radius:6px;margin:0}
 .field{display:grid;grid-template-columns:minmax(180px,1fr) 2fr;gap:12px;align-items:start;padding:10px 0;border-bottom:1px solid #2b3a48}
 select,input.text{padding:6px 8px;border-radius:6px;border:1px solid #2b3a48;background:#0b1118;color:#e6edf3;min-width:260px}
-form.settings button{margin-top:14px} h2 a{font-size:14px;font-weight:normal;margin-left:10px}
+form.settings button{margin-top:14px} form.hidden-toggle{margin:4px 0 8px} h2 a{font-size:14px;font-weight:normal;margin-left:10px}
 """
 
 # Search box and click-to-sort for every table made by table() below. No libraries.
@@ -639,7 +639,22 @@ class WebApp:
         if tab not in SETTINGS_TABS:
             tab = "server"
         csrf = csrf_token(self.config.secret, session)
-        parts = [f"<h1>Settings: {e(getattr(server, 'name', str(server.id)))}</h1>", '<nav class="tabs">']
+        # "Show channels the bot can't see": remembered in a cookie so it survives saves and redirects.
+        if "hidden" in request.query:
+            show_hidden = "1" in request.query.getall("hidden")   # the box sends 0 (always) and 1 (when ticked)
+        else:
+            show_hidden = request.cookies.get(HIDDEN_COOKIE) == "1"
+        hidden_count = sum(1 for c in getattr(server, "text_channels", []) if is_hidden(c))
+        keep = {"tab": tab, **({"guild": request.query["guild"]} if "guild" in request.query else {})}
+        toggle = (
+            f'<form method="get" action="/settings/{server.id}" class="hidden-toggle">'
+            + "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in keep.items())
+            + '<input type="hidden" name="hidden" value="0">'
+            f'<label><input type="checkbox" name="hidden" value="1"{" checked" if show_hidden else ""} '
+            'onchange="this.form.submit()"> Show channels the bot can\'t see'
+            f' <span class="muted">({hidden_count})</span></label> <noscript><button class="plain">Apply</button></noscript></form>'
+        )
+        parts = [f"<h1>Settings: {e(getattr(server, 'name', str(server.id)))}</h1>", toggle, '<nav class="tabs">']
         for key, label in SETTINGS_TABS.items():
             parts.append(f'<a href="/settings/{server.id}?tab={key}" class="{"active" if key == tab else ""}">{e(label)}</a>')
         parts.append("</nav>")
@@ -647,16 +662,19 @@ class WebApp:
         if msg:
             parts.append(f'<div class="box">{e(msg).replace(chr(10), "<br>")}</div>')
         if tab == "server":
-            parts.append(await self._server_tab(server, member, csrf))
+            parts.append(await self._server_tab(server, member, csrf, show_hidden))
         elif tab == "weather":
-            parts.append(await self._weather_tab(server, csrf))
+            parts.append(await self._weather_tab(server, csrf, show_hidden))
         else:
-            parts.append(await self._guilds_tab(server, csrf, request.query.get("guild", "")))
-        return self._page("Settings", "".join(parts), session)
+            parts.append(await self._guilds_tab(server, csrf, request.query.get("guild", ""), show_hidden))
+        response = self._page("Settings", "".join(parts), session)
+        if "hidden" in request.query:
+            self._cookie(response, HIDDEN_COOKIE, "1" if show_hidden else "0", SESSION_SECONDS)
+        return response
 
-    async def _server_tab(self, server, member, csrf: str) -> str:
+    async def _server_tab(self, server, member, csrf: str, show_hidden: bool = False) -> str:
         s = await self.bot.db.get_settings(server.id)
-        channels = channel_options(server)
+        channels = channel_options(server, show_hidden)
         admin_role = select("admin_role", role_options(server), s["admin_role_id"], blank="none")
         if not member.guild_permissions.manage_guild:
             admin_role += '<p class="muted">Only members with Manage Server can change this.</p>'
@@ -671,9 +689,9 @@ class WebApp:
             + "<button>Save</button></form>"
         )
 
-    async def _weather_tab(self, server, csrf: str) -> str:
+    async def _weather_tab(self, server, csrf: str, show_hidden: bool = False) -> str:
         w = await self.bot.db.get_weather(server.id)
-        channels = channel_options(server)
+        channels = channel_options(server, show_hidden)
         thresholds = ", ".join(str(t) for t in thresholds_of(w))
         has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
         intents = getattr(self.bot, "intents", None)
@@ -682,6 +700,14 @@ class WebApp:
             notes.append("No <code>GEMINI_API_KEY</code> is set, so the built-in quips are used.")
         if intents is not None and not intents.message_content:
             notes.append("The Message Content intent is off, so images and links can't be counted.")
+        hidden = sum(1 for c in getattr(server, "text_channels", []) if is_hidden(c))
+        if hidden:
+            notes.append(
+                f"<strong>The bot can't see {hidden} text channel{'s' if hidden != 1 else ''}</strong>, so "
+                f"{'they aren' if hidden != 1 else 'it isn'}'t counted or listed here (Discord shows them to the bot as "
+                "<code>___hidden___</code>). To count them, give the bot's role <em>View Channel</em> and "
+                "<em>Read Message History</em> on those channels or their categories. Being able to see them through "
+                "another role, such as a guild's member role, doesn't count: the bot needs it for its own role.")
         bands = " · ".join(e(c) for c in CONDITIONS)
         return (
             '<p class="muted">Posts yesterday\'s activity every morning at 8:30 Pacific, as a snowy weather report. '
@@ -701,11 +727,11 @@ class WebApp:
             f'<input type="hidden" name="csrf" value="{csrf}">'
             '<button class="plain">Send a test report now</button> '
             '<span class="muted">Posts yesterday\'s report in the audit log channel.</span></form>'
-            + await self._watch_section(server, csrf)
-            + await self._exclude_section(server, csrf, w)
+            + await self._watch_section(server, csrf, show_hidden)
+            + await self._exclude_section(server, csrf, w, show_hidden)
         )
 
-    async def _guilds_tab(self, server, csrf: str, wanted: str) -> str:
+    async def _guilds_tab(self, server, csrf: str, wanted: str, show_hidden: bool = False) -> str:
         rows = await self.bot.db.list_guilds(server.id)
         if not rows:
             return '<p class="muted">No guilds set up yet (<code>/guild add</code>).</p>'
@@ -715,7 +741,7 @@ class WebApp:
             f'<a href="/settings/{server.id}?tab=guilds&guild={r["id"]}" class="{"active" if r["id"] == row["id"] else ""}">'
             f'{e(guild_display(r))}</a>' for r in rows
         )
-        roles, channels = role_options(server), channel_options(server)
+        roles, channels = role_options(server), channel_options(server, show_hidden)
 
         def channel_field(label, help_text, name, column, blank):
             current = row[column]
@@ -751,6 +777,9 @@ class WebApp:
         channel = server.get_channel(int(value)) if value.isdigit() else None
         if channel is None or channel not in getattr(server, "text_channels", []):
             raise BotError("That channel doesn't exist any more. Reload the page and try again.")
+        if is_hidden(channel):
+            raise BotError("The bot can't see that channel, so it can't use it. Give the bot's role View Channel there "
+                           "first. Nothing was saved.")
         return channel
 
     def _role_or_none(self, server, form, name: str):
@@ -834,7 +863,7 @@ class WebApp:
         await audit(self.bot, server, member, "Weather Report settings changed", "", summary + VIA)
         raise self._back(server, "weather", report(["Saved.", *summary.split("\n")], warnings, server))
 
-    async def _watch_section(self, server, csrf: str) -> str:
+    async def _watch_section(self, server, csrf: str, show_hidden: bool = False) -> str:
         rows = []
         for w in await self.bot.db.list_watches(server.id):
             options = "".join(f'<option value="{k}"{" selected" if k == w["kind"] else ""}>{e(v)}</option>'
@@ -859,11 +888,11 @@ class WebApp:
             "<table><tr><th>Channel or category</th><th>Counts</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/watch">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
-            + select("target", target_options(server), None, blank="pick a channel or category")
+            + select("target", target_options(server, show_hidden), None, blank="pick a channel or category")
             + f' <select name="kind">{kinds}</select> <button>Add</button></form>'
         )
 
-    async def _exclude_section(self, server, csrf: str, w) -> str:
+    async def _exclude_section(self, server, csrf: str, w, show_hidden: bool = False) -> str:
         always = []
         for r in await self.bot.db.list_guilds(server.id):
             for col, what in (("officer_channel_id", "officer"), ("applications_channel_id", "applications")):
@@ -890,7 +919,7 @@ class WebApp:
             "<table><tr><th>Also left out</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/exclude">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
-            + select("target", target_options(server), None, blank="pick a channel or category")
+            + select("target", target_options(server, show_hidden), None, blank="pick a channel or category")
             + " <button>Leave out</button></form>"
         )
 
@@ -898,7 +927,8 @@ class WebApp:
         """The channel or category picked in a watch or exclude form."""
         value = str(form.get("target", "")).strip()
         target = server.get_channel(int(value)) if value.isdigit() else None
-        if target is None or not (target in getattr(server, "text_channels", []) or target in getattr(server, "categories", [])):
+        if target is None or not (
+                target in getattr(server, "text_channels", []) or target in getattr(server, "categories", [])):
             raise BotError("Pick a channel or category first.")
         return target
 
@@ -924,9 +954,18 @@ class WebApp:
             raise self._back(server, "weather", "Couldn't save that watch: the database refused it. It has been logged.")
         name = describe_target(server, target.id)
         await audit(self.bot, server, member, "Weather Report watch added", name, WATCH_LABELS[kind] + VIA)
-        warnings = [f"I can't read #{c.name}. I need View Channel and Read Message History there."
-                    for c in (target.text_channels if target in getattr(server, "categories", []) else [target])
-                    if not readable(c, server.me)]
+        warnings = []
+        if is_hidden(target):
+            warnings.append(f"The bot can't see {name} yet, so it counts nothing until its role is given View Channel "
+                            "and Read Message History there.")
+        else:
+            inside = target.text_channels if target in getattr(server, "categories", []) else [target]
+            unseen = sum(1 for c in inside if is_hidden(c))
+            if unseen:
+                warnings.append(f"The bot can't see {unseen} channel{'s' if unseen != 1 else ''} in {name}; "
+                                "those aren't counted until its role can view them.")
+            warnings += [f"I can't read #{c.name}. I need View Channel and Read Message History there."
+                         for c in inside if not is_hidden(c) and not readable(c, server.me)]
         raise self._back(server, "weather", report([f"Watching {name}: {WATCH_LABELS[kind].lower()}."], warnings, server))
 
     async def change_watch(self, request: web.Request) -> web.StreamResponse:
@@ -1071,6 +1110,7 @@ class WebApp:
 
 
 # ---- settings page helpers -----------------------------------------------------------------------
+HIDDEN_COOKIE = "fg_show_hidden"
 SETTINGS_TABS = {"server": "Server", "weather": "Weather Report", "guilds": "Guilds"}
 VIA = "\n(via the web page)"
 ROLE_LABELS = {"member_role_id": "Member role", "officer_role_id": "Officer role",
@@ -1116,6 +1156,8 @@ def describe_target(server, target_id: int) -> str:
     target = server.get_channel(target_id)
     if target is None:
         return f"missing ({target_id})"
+    if is_hidden(target):
+        return hidden_label(target)
     return f"📁 {target.name}" if is_category(target) else f"#{target.name}"
 
 
@@ -1124,19 +1166,28 @@ def readable(channel, me) -> bool:
     return bool(perms.view_channel and perms.read_message_history)
 
 
-def target_options(server) -> list[tuple[int, str]]:
-    """Categories first, then text channels."""
-    categories = sorted(getattr(server, "categories", []), key=lambda c: c.position)
-    return [(c.id, f"📁 {c.name} (category)") for c in categories] + channel_options(server)
+def hidden_label(channel) -> str:
+    """Discord gives every channel the bot can't see the same name, so the end of its id tells them apart."""
+    kind = "category" if is_category(channel) else "channel"
+    return f"🔒 hidden {kind} …{str(channel.id)[-4:]} (the bot can't see it)"
 
 
-def channel_options(server) -> list[tuple[int, str]]:
-    channels = sorted(getattr(server, "text_channels", []),
+def target_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
+    """Categories first, then text channels. Ones the bot can't see only with `show_hidden`."""
+    categories = sorted((c for c in getattr(server, "categories", []) if show_hidden or not is_hidden(c)),
+                        key=lambda c: c.position)
+    return ([(c.id, hidden_label(c) if is_hidden(c) else f"📁 {c.name} (category)") for c in categories]
+            + channel_options(server, show_hidden))
+
+
+def channel_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
+    channels = sorted((c for c in getattr(server, "text_channels", []) if show_hidden or not is_hidden(c)),
                       key=lambda c: (getattr(getattr(c, "category", None), "position", -1), c.position))
     out = []
     for c in channels:
         category = getattr(c, "category", None)
-        out.append((c.id, f"#{c.name}" + (f"  ({category.name})" if category is not None else "")))
+        where = f"  ({category.name})" if category is not None and not is_hidden(category) else ""
+        out.append((c.id, (hidden_label(c) if is_hidden(c) else f"#{c.name}") + where))
     return out
 
 

@@ -250,6 +250,8 @@ async def report_world():
     category(g, 700, "Glacial Garden", [snaps, pets])
     Text(g, 504, "music-and-videos", public=False, messages=[msg(content="https://youtu.be/a https://youtu.be/b")])
     Text(g, 505, "locked", messages=[msg()] * 9, readable=False)
+    hidden = Text(g, 507, "___hidden___", messages=[msg()] * 5)          # Discord hides it from the bot
+    hidden.flags = SimpleNamespace(value=1 << 17)
     await env.db.add_watch(SERVER, 700, "pictures")
     await env.db.add_watch(SERVER, 504, "videos")
     await env.db.add_watch(SERVER, 700, "all")
@@ -266,7 +268,7 @@ def test_gather_counts_everything_but_staff_channels():
         _, start, end = weather.report_window(NOW)
         stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
         assert stats.new_members == 2                               # bots, today and last week left out
-        # Every readable channel: general 3, staff 4, Garden 2 + 1, videos 1. Not the locked one.
+        # Every readable channel: general 3, staff 4, Garden 2 + 1, videos 1. Not the locked or the hidden one.
         assert stats.messages == 3 + 4 + 3 + 1
         assert stats.busiest == (501, 3)                            # staff (4) is private, so never named
         assert stats.top_message == (f"https://discord.com/channels/{SERVER}/x/2", 5, 501)   # first of the tie
@@ -384,6 +386,8 @@ async def settings_world():
     garden = Text(g, 601, "glacial-garden")
     Text(g, 602, "new-panel")
     category(g, 700, "Glacial Garden", [garden])
+    for cid in (603, 604):
+        Text(g, cid, "___hidden___").flags = SimpleNamespace(value=1 << 17)
     roles = {10: ("Member", 3), 20: ("Officer", 4), 30: ("Officer+", 5), 11: ("New Member", 2), 77: ("Admins", 6)}
     for rid, (name, pos) in roles.items():
         r = g.role(rid)
@@ -476,12 +480,29 @@ def test_settings_save_server_and_weather():
     run(go())
 
 
+async def post_raw(client, csrf, path, **data):
+    return await client.post(f"/settings/{SERVER}/weather/{path}", data={"csrf": csrf, **data})
+
+
 def test_settings_watches_and_exclusions():
     async def go():
         env, row, g, server = await settings_world()
         client, csrf = await logged_in(env, env.admin.id)
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "📁 Glacial Garden (category)" in text and "Nothing watched yet." in text
+        assert "___hidden___</option>" not in text and "The bot can't see 2 text channels" in text
+        # The tick box lists them (marked, told apart by the end of their id) and is remembered after that.
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather&hidden=0&hidden=1")).text()   # as the form sends it
+        assert "🔒 hidden channel …603 (the bot can&#x27;t see it)" in text and " checked" in text
+        assert "🔒 hidden channel …604" in await (await client.get(f"/settings/{SERVER}?tab=guilds")).text()
+        # A watch on one is kept for when the bot can see it; a channel the bot must post in is refused.
+        text = await (await post_raw(client, csrf, "watch", target="603", kind="all")).text()
+        assert "Watching 🔒 hidden channel …603" in text and "counts nothing until its role" in text
+        r = await client.post(f"/settings/{SERVER}/weather", data={"csrf": csrf, "channel": "604", "thresholds": "25,100,300,750"})
+        assert "The bot can&#x27;t see that channel" in await r.text()
+        await post_raw(client, csrf, "watch/remove", id=str((await env.db.list_watches(SERVER))[-1]["id"]))
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather&hidden=0")).text()
+        assert "🔒 hidden channel" not in text
         assert "#officers (SNOW officer)" in text and "#apps (SNOW applications)" in text      # always left out
 
         post = lambda path, **data: client.post(f"/settings/{SERVER}/weather/{path}", data={"csrf": csrf, **data})

@@ -43,6 +43,15 @@ def videos_in(message) -> int:
     return len(LINK.findall(message.content or "")) + files
 
 
+OBFUSCATED = 1 << 17   # Discord's CHANNEL_OBFUSCATED flag; older discord.py versions don't name it
+
+
+def is_hidden(channel) -> bool:
+    """A channel or category the bot can't see. Since November 2026 Discord still lists those to bots, but named
+    "___hidden___" with the details stripped and this flag set."""
+    return bool(getattr(getattr(channel, "flags", None), "value", 0) & OBFUSCATED)
+
+
 def is_category(channel) -> bool:
     return getattr(channel, "type", None) == discord.ChannelType.category
 
@@ -50,10 +59,10 @@ def is_category(channel) -> bool:
 def channels_of(guild: discord.Guild, target_id: int) -> list:
     """The text channels a channel or category id stands for (none if it is gone)."""
     target = guild.get_channel(target_id)
-    if target is None:
+    if target is None or is_hidden(target):
         return []
     if is_category(target):
-        return list(target.text_channels)
+        return [c for c in target.text_channels if not is_hidden(c)]
     return [target] if target in guild.text_channels else []
 
 
@@ -103,6 +112,8 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
     me, everyone = guild.me, guild.default_role
     per_channel: dict[int, int] = {}
     for channel in guild.text_channels:
+        if is_hidden(channel):
+            continue   # the bot can't read it; the Settings page says how many there are
         counted = channel.id not in excluded
         if not (counted or channel.id in watched):
             continue

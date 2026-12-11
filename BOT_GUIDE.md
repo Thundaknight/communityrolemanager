@@ -476,6 +476,11 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
   markdown from what comes back, and throws out any part with a number in it, since the bot states every number
   itself. If Gemini fails or there is no key, the built-in text is used.
 - **Send a test report now** on the Settings page posts yesterday's report in the audit log channel.
+- Channels the bot can't see (Discord shows them to it as `___hidden___`) are skipped; the Weather Report tab says
+  how many there are. They are left out of the Settings dropdowns unless **Show channels the bot can't see** (top of
+  the Settings page, remembered until unticked) is ticked; then they are listed as "🔒 hidden channel …1234" (the end
+  of the channel id, since Discord gives them all the same name). A watch or exclusion can be set on one in advance and
+  starts counting once the bot can see it; a channel the bot has to post in can't be one. See troubleshooting.
 - Needs the **Message Content Intent** (see [Discord setup](#create-the-application-once)), and View Channel
   and Read Message History in the channels it counts.
 
@@ -560,6 +565,7 @@ Channel mentions such as `<#123456789>` can be pasted in as they are.
 | Level-60 deaths look too high | Battleground deaths weren't recognised: run the `--stats` test and set `DEATHS_BG_STATS`. |
 | Bot won't connect after an update: `PrivilegedIntentsRequired` | Switch on **Message Content Intent** (and Server Members Intent) under Bot → Privileged Gateway Intents in the developer portal, then restart. |
 | No Weather Report | Check it is on with a channel (Settings → Weather Report), then the log for `Weather Report:` lines. Nothing is posted on a day with nothing to report; **Send a test report now** shows what it would post. |
+| Channels show as `___hidden___`, or the Settings page says the bot can't see some channels | Since November 16, 2026 Discord hides channels from a bot that can't view them (name `___hidden___`). A server-level "View Channel" on the bot's role is **not** enough where the channel or category denies @everyone: that channel override wins. Add the bot's role to the category's (or channel's) permissions with ✅ View Channel and ✅ Read Message History. Seeing them through another role (a guild's member role) doesn't help unless the bot holds that role. |
 | Weather Report quips never change | `GEMINI_API_KEY` isn't set or Gemini is failing: the log says `Weather Report: Gemini ...` with the reason. |
 | Any command error | The user sees "Something went wrong ... It has been logged"; read `docker logs arctic-role-bot`. |
 
