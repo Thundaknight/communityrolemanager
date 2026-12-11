@@ -121,7 +121,10 @@ export. See [Rank ladder](BOT_GUIDE.md#rank-ladder-wow-forever) in the guide for
 
 Bot admins and server administrators can also run the Saturday update (GuildOS upload, preview, Apply) and
 mark WoW: Forever characters inactive on the [officer web page](BOT_GUIDE.md#officer-web-page), which also
-shows every guild's roster with search and sorting.
+shows every guild's roster with search and sorting. Its **Settings** tabs do the same as `/config auditlog`,
+`/config statschannel`, `/config adminrole`, `/guild roles`, `/guild channels` and `/guild panel` (moving a
+panel deletes the old one), and hold the [Weather Report](BOT_GUIDE.md#weather-report) options, which have no
+slash command.
 
 ### Buttons (not slash commands)
 

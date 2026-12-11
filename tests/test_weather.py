@@ -1,0 +1,479 @@
+"""The daily Weather Report (numbers, lines, quips, Gemini, posting), the roster check's new time and saved
+changes, and the web Settings page (server settings, Weather Report options, guild roles, channels and panel)."""
+import datetime
+import json
+import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import discord
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from bot import weather
+from bot.cogs import rostercheck
+from bot.cogs.weather import WeatherReport, gather, pictures_in, videos_in
+from bot.events import daily_time, event_zone
+from bot.web import WebApp, WebConfig, csrf_token, plain, unsign
+from bot import web
+
+from .test_departures import bnet, member as wow_member, start as wow_start  # noqa: F401  (bnet is autouse)
+from .test_phase1 import SERVER, Env, FakeChannel, FakeMember, run
+from .test_phase2 import APPS, OFFICERS, WELCOME, setup_guild
+
+PT = event_zone()
+NOW = datetime.datetime(2026, 12, 11, 8, 30, tzinfo=PT)          # Friday morning
+YESTERDAY = datetime.datetime(2026, 12, 10, 12, 0, tzinfo=PT)
+SECRET = "s" * 40
+
+
+# ---- fakes ----------------------------------------------------------------------------------------
+def msg(when=YESTERDAY, bot=False, reactions=0, files=(), content="", system=False, mid=1):
+    return SimpleNamespace(
+        author=SimpleNamespace(bot=bot), is_system=lambda: system, created_at=when, content=content,
+        reactions=[SimpleNamespace(count=reactions)] if reactions else [],
+        attachments=[SimpleNamespace(filename=f, content_type=None) for f in files],
+        jump_url=f"https://discord.com/channels/{SERVER}/x/{mid}",
+    )
+
+
+class Text(FakeChannel):
+    """A text channel with a name, visibility for @everyone, readable history and a position."""
+
+    def __init__(self, guild, id, name, public=True, messages=(), readable=True):
+        super().__init__(id)
+        self.guild, self.name, self.public, self.readable = guild, name, public, readable
+        self.position, self.category = id, None
+        self.history_messages = list(messages)
+        guild.channels[id] = self
+        guild.text_channels.append(self)
+
+    def permissions_for(self, who):
+        if who is self.guild.default_role:
+            return SimpleNamespace(view_channel=self.public)
+        return SimpleNamespace(view_channel=self.readable, send_messages=True, embed_links=True,
+                               read_message_history=self.readable)
+
+    def history(self, limit=None, after=None, before=None):
+        async def gen():
+            for m in self.history_messages:
+                if after <= m.created_at < before:
+                    yield m
+        return gen()
+
+
+def weather_env():
+    env = Env()
+    g = env.guild
+    g.name = "Arctic Academy"
+    g.text_channels = []
+    g.default_role = SimpleNamespace(id=SERVER)
+    return env
+
+
+# ---- pure parts ----------------------------------------------------------------------------------------
+def test_window_dates_and_reading():
+    day, start, end = weather.report_window(NOW.astimezone(datetime.timezone.utc))
+    assert day == datetime.date(2026, 12, 10)
+    assert start == datetime.datetime(2026, 12, 10, tzinfo=PT) and end == datetime.datetime(2026, 12, 11, tzinfo=PT)
+    assert start.utcoffset() == datetime.timedelta(hours=-7)        # BC: UTC-7 all year
+    assert weather.long_date(datetime.date(2026, 12, 11)) == "Friday December 11th 2026"
+    assert [weather.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 23)] == \
+        ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd"]
+    # Busier is warmer: each step slides from its low to its high, and Thaw stops at +5°C.
+    assert weather.reading(0) == (-35, "Deep freeze", "🥶")
+    assert weather.reading(24)[:2] == (-25, "Deep freeze") and weather.reading(25)[:2] == (-25, "Frigid")
+    assert weather.reading(100)[:2] == (-15, "Crisp") and weather.reading(300)[:2] == (-5, "Mild")
+    assert weather.reading(412) == (-3, "Mild", "☁️")
+    assert weather.reading(750) == (2, "Thaw", "☀️") and weather.reading(1125)[0] == 4
+    assert weather.reading(1500)[0] == 5 and weather.reading(100000)[0] == 5
+    assert weather.reading(10, (1, 2, 3, 4)) == (5, "Thaw", "☀️")
+    temps = [weather.reading(n)[0] for n in range(0, 2000, 5)]
+    assert temps == sorted(temps)                                   # never colder on a busier day
+    assert [weather.degrees(t) for t in (-3, 0, 4)] == ["-3°C", "0°C", "+4°C"]
+
+
+def test_thresholds_are_checked():
+    assert weather.parse_thresholds(" 10, 20,30 ,40") == (10, 20, 30, 40)
+    for bad in ("1,2,3", "a,b,c,d", "0,1,2,3", "5,5,6,7", "1,2,3,4,5"):
+        with pytest.raises(ValueError):
+            weather.parse_thresholds(bad)
+    assert weather.thresholds_of({"thresholds": "junk"}) == weather.DEFAULT_THRESHOLDS
+
+
+def test_lines_leave_out_empty_numbers():
+    assert weather.build_lines(weather.Stats()) == []
+    stats = weather.Stats(messages=120, new_members=1, guild_joins=[("SNOW (STFC)", 2)],
+                          roster=[("SNOW (STFC)", 2, 0), ("Wardens (WoW)", 0, 1)], pictures=3, garden_channel=5,
+                          videos=0, videos_channel=6, busiest=(7, 80), top_message=("https://x/1", 4, 7))
+    lines = weather.build_lines(stats)
+    assert [l.key for l in lines] == ["activity", "new_members", "guild_joins", "roster", "pictures", "busiest", "top_message"]
+    text = "\n".join(l.text for l in lines)
+    assert "🌨️ **-14°C, Crisp**: 120 messages" in text and "120 messages" in text
+    assert "**1** new member joined" in text and "**2** players officially joined a guild: SNOW (STFC) 2" in text
+    assert "SNOW (STFC) +2, Wardens (WoW) −1" in text
+    assert "**3** new pictures in <#5>" in text and "<#7> was the busiest channel (80 messages)" in text
+    assert "(4 reactions) in <#7>: [jump to it](https://x/1)" in text
+    # A Garden count with no Garden channel set isn't shown.
+    assert weather.build_lines(weather.Stats(pictures=3)) == []
+
+
+def test_builtin_quips_fit_the_numbers_and_repeat_per_day():
+    lines = [weather.Line("new_members", "x", 1), weather.Line("activity", "x", 4)]
+    friday = datetime.date(2026, 12, 11)
+    a, b = weather.builtin_quips(lines, friday), weather.builtin_quips(lines, friday)
+    assert a == b and a["opener"].startswith("It's Friday")
+    assert a["quips"]["new_members"] in [t for n, t in weather.QUIPS["new_members"] if n <= 1]
+    assert a["quips"]["activity"] in weather.ACTIVITY_QUIPS[4]                 # the Thaw quips for the top step
+    quiet = weather.builtin_quips([weather.Line("activity", "x", 0)], friday)
+    assert quiet["quips"]["activity"] in weather.ACTIVITY_QUIPS[0]
+    assert weather.builtin_quips(lines, datetime.date(2026, 12, 14))["opener"].startswith("Monday")
+
+
+def test_ai_text_is_cleaned():
+    dirty = "Hey @everyone <@123> check https://evil.example **now** [here](x) #general`rm`_x_ " + "snow " * 60
+    out = weather.clean(dirty)
+    assert "@" not in out and "http" not in out and "<" not in out and "*" not in out and "`" not in out
+    assert len(out) <= weather.QUIP_MAX and out.endswith("…")
+    assert weather.clean(None) == "" and weather.clean(42) == ""
+    lines = [weather.Line("pictures", "x", 3), weather.Line("busiest", "x", 9)]
+    assert weather.parse_ai("not json", lines) is None
+    assert weather.parse_ai('{"quips": "no"}', lines) is None
+    parsed = weather.parse_ai(json.dumps({"opener": "Morning @here!", "signoff": "Bye",
+                                          "quips": {"pictures": "Bloom!", "extra": "ignored"}}), lines)
+    assert parsed == {"opener": "Morning here!", "signoff": "Bye", "quips": {"pictures": "Bloom!"}}
+    merged = weather.merge_quips(parsed, weather.builtin_quips(lines, datetime.date(2026, 12, 11)))
+    assert merged["quips"]["pictures"] == "Bloom!" and merged["quips"]["busiest"]      # gap filled
+
+
+def test_gemini_is_told_numbers_only():
+    stats = weather.Stats(messages=50, busiest=(7, 30), top_message=("https://x/1", 4, 7), channel_names={7: "general-chat"})
+    lines = weather.build_lines(stats)
+    facts = weather.facts_for_ai(lines, stats, datetime.date(2026, 12, 25))
+    assert facts["holiday_today"] == "Christmas Day"
+    assert facts["facts"]["busiest"] == {"channel": "general-chat", "messages": 30}
+    assert "https" not in json.dumps(facts)              # no links, no message text, no people
+
+
+class FakeHttp:
+    def __init__(self, status=200, body=None, error=None):
+        self.status, self.body, self.error, self.calls = status, body, error, []
+
+    def post(self, url, json=None, headers=None):
+        self.calls.append((url, json, headers))
+        outer = self
+
+        class Resp:
+            status = outer.status
+
+            async def __aenter__(self):
+                if outer.error:
+                    raise outer.error
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def json(self):
+                return outer.body
+        return Resp()
+
+
+def test_gemini_call_and_fallbacks(monkeypatch):
+    async def go():
+        stats = weather.Stats(messages=50)
+        lines = weather.build_lines(stats)
+        day = datetime.date(2026, 12, 11)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        assert await weather.gemini_quips(lines, stats, day, session=FakeHttp()) is None        # no key: no call
+        monkeypatch.setenv("GEMINI_API_KEY", "k")
+        monkeypatch.delenv("GEMINI_MODEL", raising=False)
+        answer = {"opener": "Brr!", "signoff": "Stay warm", "quips": {"activity": "Chilly chatter."}}
+        http = FakeHttp(body={"candidates": [{"content": {"parts": [{"text": json.dumps(answer)}]}}]})
+        assert (await weather.gemini_quips(lines, stats, day, session=http))["quips"] == {"activity": "Chilly chatter."}
+        url, body, headers = http.calls[0]
+        assert "gemini-3.5-flash-lite:generateContent" in url and headers["x-goog-api-key"] == "k"
+        assert "key=" not in url                                        # key in a header, not the address
+        assert await weather.gemini_quips(lines, stats, day, session=FakeHttp(status=429)) is None
+        assert await weather.gemini_quips(lines, stats, day, session=FakeHttp(body={"candidates": []})) is None
+        assert await weather.gemini_quips(lines, stats, day, session=FakeHttp(error=TimeoutError())) is None
+    run(go())
+
+
+def test_counting_pictures_and_videos():
+    assert pictures_in(msg(files=("a.PNG", "b.jpg", "notes.txt"))) == 2
+    assert videos_in(msg(content="look https://youtu.be/x and https://open.spotify.com/y", files=("clip.mp4",))) == 3
+
+
+# ---- gathering and posting ---------------------------------------------------------------------------
+async def report_world():
+    env = await weather_env().start()
+    g = env.guild
+    g.members = {}
+    joined = [YESTERDAY, YESTERDAY, NOW, YESTERDAY - datetime.timedelta(days=3)]
+    g_members = [SimpleNamespace(bot=False, joined_at=j) for j in joined] + [SimpleNamespace(bot=True, joined_at=YESTERDAY)]
+    general = Text(g, 501, "general-chat", messages=[
+        msg(mid=1, reactions=2), msg(mid=2, reactions=5), msg(mid=3, reactions=5), msg(bot=True, reactions=9),
+        msg(system=True), msg(when=NOW),
+    ])
+    Text(g, 502, "staff", public=False, messages=[msg(reactions=50)] * 4)
+    garden = Text(g, 503, "glacial-garden", messages=[msg(files=("a.png", "b.png")), msg(files=("c.gif",))])
+    videos = Text(g, 504, "music-and-videos", public=False, messages=[msg(content="https://youtu.be/a https://youtu.be/b")])
+    Text(g, 505, "locked", messages=[msg()] * 9, readable=False)
+    env.bot.guilds = [g]
+    env.bot.intents = SimpleNamespace(message_content=True)
+    env.bot.get_cog = lambda name: None
+    return env, g, g_members, general, garden, videos
+
+
+def test_gather_counts_public_channels_only():
+    async def go():
+        env, g, members, general, garden, videos = await report_world()
+        _, start, end = weather.report_window(NOW)
+        settings = {**await env.db.get_weather(SERVER), "garden_channel_id": 503, "videos_channel_id": 504}
+        stats = await gather(env.bot, SimpleNamespace(**{**g.__dict__, "members": members}), settings, start, end)
+        assert stats.new_members == 2                               # bots, today and last week left out
+        assert stats.messages == 3 + 2                              # general (people, yesterday) + garden; not staff/videos/locked
+        assert stats.busiest == (501, 3)
+        assert stats.top_message == (f"https://discord.com/channels/{SERVER}/x/2", 5, 501)   # first of the tie
+        assert stats.pictures == 3 and stats.videos == 2            # the videos channel counts though it's private
+        assert 502 not in stats.channel_names                       # staff never named
+    run(go())
+
+
+def test_daily_post_and_test_post(monkeypatch):
+    async def go():
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        env, g, members, general, garden, videos = await report_world()
+        server = SimpleNamespace(**{**g.__dict__, "members": members})
+        server.get_channel = g.get_channel
+        cog = WeatherReport(env.bot)
+        assert await cog.post(server, now=NOW) == "The Weather Report is off."
+        await env.db.set_weather(SERVER, enabled=1, channel_id=501, garden_channel_id=503)
+        assert "Posted the report in #general-chat" in await cog.post(server, now=NOW)
+        content, kwargs = general.sent[-1]
+        embed = kwargs["embed"]
+        assert content is None and kwargs["allowed_mentions"].everyone is False and kwargs["allowed_mentions"].users is False
+        assert embed.title == weather.TITLE and "Today is **Friday December 11th 2026**" in embed.description
+        assert "**3** new pictures in <#503>" in embed.description and "Report for Thursday, December 10" in embed.footer.text
+        assert embed.colour.value == 0x7FD3F7
+
+        # A quiet day: nothing is posted.
+        for ch in g.text_channels:
+            ch.history_messages = []
+        server.members = []
+        sent = len(general.sent)
+        assert await cog.post(server, now=NOW) == "Nothing to report for yesterday."
+        assert len(general.sent) == sent
+
+        # The test button posts in the audit channel, even on a quiet day.
+        assert "Set an audit log channel first" in await cog.post(server, test=True, now=NOW)
+        await env.db.set_setting(SERVER, "audit_channel_id", 503)
+        assert "Nothing to report" in await cog.post(server, test=True, now=NOW)
+        assert "nothing happened yesterday" in g.channels[503].sent[-1][0]
+    run(go())
+
+
+def test_guild_joins_counted_from_approvals_and_officer_adds():
+    async def go():
+        env = await Env().start()
+        row = await setup_guild(env)
+        for uid, source in ((1, "application"), (2, "manual"), (3, "self")):
+            await env.db.add_member(SERVER, row["id"], uid, f"P{uid}", {}, source, None)
+        _, start, end = weather.report_window(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1))
+        rows = await env.db.new_guild_members(SERVER, weather.utc_iso(start), weather.utc_iso(end))
+        assert [(r["name"], r["game_name"], r["joined"]) for r in rows] == [("SNOW", "STFC", 2)]   # /linkname left out
+        _, start, end = weather.report_window()
+        assert await env.db.new_guild_members(SERVER, weather.utc_iso(start), weather.utc_iso(end)) == []
+    run(go())
+
+
+# ---- the roster check ----------------------------------------------------------------------------------
+def test_roster_check_time(monkeypatch):
+    monkeypatch.delenv("ROSTER_CHECK_TIME", raising=False)
+    t = rostercheck._check_time()
+    assert (t.hour, t.minute) == (8, 0) and t.tzinfo is not None
+    monkeypatch.setenv("ROSTER_CHECK_TIME", "07:45")
+    assert (rostercheck._check_time().hour, rostercheck._check_time().minute) == (7, 45)
+    monkeypatch.setenv("ROSTER_CHECK_TIME", "nonsense")
+    assert rostercheck._check_time().hour == 8
+    assert (daily_time("WEATHER_REPORT_TIME_UNSET", "08:30").hour, daily_time("X_UNSET", "08:30").minute) == (8, 30)
+
+
+def test_roster_check_saves_changes_for_the_report(bnet):
+    async def go():
+        env = await Env().start()
+        row, cog = await wow_start(env)
+        await cog.run_all()                                        # first run: baseline only
+        assert await env.db.list_roster_changes(SERVER, rostercheck.local_today().isoformat()) == []
+        bnet.body["members"] = [bnet.body["members"][0], wow_member("Arthas", "Menethil")]
+        await cog.run_all()
+        rows = await env.db.list_roster_changes(SERVER, rostercheck.local_today().isoformat())
+        assert [(r["name"], r["arrivals"], r["departures"]) for r in rows] == [("Wardens", 1, 2)]
+        await cog.run_all()                                        # no change today: nothing to report
+        assert await env.db.list_roster_changes(SERVER, rostercheck.local_today().isoformat()) == []
+    run(go())
+
+
+# ---- the Settings page ---------------------------------------------------------------------------------
+async def settings_world():
+    env = await weather_env().start()
+    row = await setup_guild(env)                                   # roles 10/20/30, channels 40/41/42
+    g = env.guild
+    for cid, name in ((APPS, "apps"), (WELCOME, "welcome"), (OFFICERS, "officers")):
+        ch = g.channels[cid]
+        ch.name, ch.position, ch.category, ch.guild = name, cid, None, g
+        ch.public, ch.readable, ch.history_messages = False, True, []
+        ch.permissions_for = Text.permissions_for.__get__(ch)
+        ch.history = Text.history.__get__(ch)
+        g.text_channels.append(ch)
+    Text(g, 600, "general-chat")
+    Text(g, 601, "glacial-garden")
+    Text(g, 602, "new-panel")
+    roles = {10: ("Member", 3), 20: ("Officer", 4), 30: ("Officer+", 5), 11: ("New Member", 2), 77: ("Admins", 6)}
+    for rid, (name, pos) in roles.items():
+        r = g.role(rid)
+        r.name, r.position = name, pos
+    everyone = g.default_role
+    everyone.is_default, everyone.managed = (lambda: True), False
+
+    class Server:
+        """The guild as the page sees it: roles as a list, get_role/get_channel as usual."""
+        def __getattr__(self, name):
+            return getattr(g, name)
+    server = Server()
+    server.roles = [g.roles[r] for r in roles]
+    server.id = SERVER
+    server.members = []
+    env.bot.guilds = [server]
+    env.bot.intents = SimpleNamespace(message_content=True)
+    cog = WeatherReport(env.bot)
+    env.bot.get_cog = lambda name: cog if name == "WeatherReport" else None
+    return env, row, g, server
+
+
+async def logged_in(env, user):
+    app = WebApp(env.bot, WebConfig("http://test", "1", "x", SECRET))
+
+    async def fake_exchange(code):
+        return {"id": str(user), "username": f"name{user}"}
+    app.exchange_code = fake_exchange
+    client = TestClient(TestServer(app.app))
+    await client.start_server()
+    r = await client.get("/login", allow_redirects=False)
+    state = re.search(r"state=([^&]+)", r.headers["Location"])[1]
+    await client.get(f"/callback?code=good&state={state}", allow_redirects=False)
+    cookie = next(c for c in client.session.cookie_jar if c.key == web.SESSION_COOKIE)
+    return client, csrf_token(SECRET, unsign(SECRET, cookie.value))
+
+
+def test_settings_page_access_and_tabs(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    async def go():
+        env, row, g, server = await settings_world()
+        FakeMember(g, 70)                                          # an ordinary member
+        client, _ = await logged_in(env, 70)
+        assert (await client.get(f"/settings/{SERVER}")).status == 403
+        await client.close()
+        client, csrf = await logged_in(env, env.admin.id)
+        assert f'/settings/{SERVER}">Settings' in await (await client.get("/")).text()
+        text = await (await client.get(f"/settings/{SERVER}")).text()
+        assert 'class="tabs"' in text and "Audit log channel" in text and "Weather Report" in text
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
+        assert "Activity thresholds" in text and "25, 100, 300, 750" in text and "GEMINI_API_KEY" in text
+        text = await (await client.get(f"/settings/{SERVER}?tab=guilds")).text()
+        assert "SNOW (STFC)" in text and 'name="member_role"' in text and '<option value="10" selected>@Member' in text
+        assert (await client.get("/settings/nope")).status == 404
+        assert (await client.post(f"/settings/{SERVER}/server", data={"audit_channel": "600"})).status == 403   # no CSRF
+        await client.close()
+    run(go())
+
+
+def test_settings_save_server_and_weather():
+    async def go():
+        env, row, g, server = await settings_world()
+        client, csrf = await logged_in(env, env.admin.id)
+        r = await client.post(f"/settings/{SERVER}/server",
+                              data={"csrf": csrf, "audit_channel": "600", "stats_channel": "", "admin_role": "77"})
+        text = await r.text()
+        assert "Audit log: #general-chat" in text and "Admin role: @Admins" in text
+        s = await env.db.get_settings(SERVER)
+        assert s["audit_channel_id"] == 600 and s["admin_role_id"] == 77
+        assert "(via the web page)" in (await env.db.recent_audit(SERVER, 1))[0]["target"]
+
+        base = {"csrf": csrf, "channel": "", "garden_channel": "", "videos_channel": "", "thresholds": "25,100,300,750"}
+        r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1"})
+        assert "Pick a report channel" in await r.text() and not (await env.db.get_weather(SERVER))["enabled"]
+        r = await client.post(f"/settings/{SERVER}/weather", data={**base, "thresholds": "5,4,3,2"})
+        assert "bigger than the one before" in await r.text()
+        r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1", "channel": "600",
+                                                                   "garden_channel": "601", "ai_quips": "1",
+                                                                   "thresholds": "10, 50, 200, 500"})
+        text = await r.text()
+        assert "Saved." in text and "Report channel: #general-chat" in text
+        w = await env.db.get_weather(SERVER)
+        assert (w["enabled"], w["channel_id"], w["garden_channel_id"], w["ai_quips"], w["thresholds"]) == \
+            (1, 600, 601, 1, "10,50,200,500")
+        r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1", "channel": "600",
+                                                                   "garden_channel": "601", "ai_quips": "1",
+                                                                   "thresholds": "10,50,200,500"})
+        assert "Nothing changed." in await r.text()
+        r = await client.post(f"/settings/{SERVER}/weather/test", data={"csrf": csrf})
+        assert "Nothing to report" in await r.text() or "Posted the report" in await r.text()
+        await client.close()
+    run(go())
+
+
+def test_admin_role_needs_manage_server():
+    async def go():
+        env, row, g, server = await settings_world()
+        await env.db.set_setting(SERVER, "admin_role_id", 77)
+        helper = FakeMember(g, 71)
+        await helper.add_roles(g.role(77))                         # a bot admin by role, without Manage Server
+        client, csrf = await logged_in(env, 71)
+        r = await client.post(f"/settings/{SERVER}/server", data={"csrf": csrf, "audit_channel": "", "stats_channel": "",
+                                                                  "admin_role": ""})
+        assert "Only members with Manage Server" in await r.text()
+        assert (await env.db.get_settings(SERVER))["admin_role_id"] == 77
+        await client.close()
+    run(go())
+
+
+def test_settings_save_guild_roles_channels_and_panel():
+    async def go():
+        env, row, g, server = await settings_world()
+        player = FakeMember(g, 80)
+        await player.add_roles(g.role(10))
+        await env.db.add_member(SERVER, row["id"], 80, "Player", {}, "application", None)
+        g.channels[602].sent.clear()
+        await env.db.update_guild(row["id"], panel_channel_id=OFFICERS, panel_message_id=4242)
+        client, csrf = await logged_in(env, env.admin.id)
+        form = {"csrf": csrf, "member_role": "11", "officer_role": "20", "officer_plus_role": "30", "initiate_role": "",
+                "applications_channel": str(APPS), "welcome_channel": "601", "officer_channel": str(OFFICERS),
+                "panel_channel": "602"}
+        text = await (await client.post(f"/settings/{SERVER}/guild/{row['id']}", data=form)).text()
+        assert "Member role: @New Member" in text and "Role swaps applied to existing holders: 1" in text
+        assert "Welcome channel: #glacial-garden" in text and "Join/Leave panel moved to #new-panel" in text
+        assert player.role_ids() == [11]                           # moved from the old member role
+        fresh = await env.db.get_guild_by_id(row["id"])
+        assert (fresh["member_role_id"], fresh["welcome_channel_id"], fresh["panel_channel_id"]) == (11, 601, 602)
+        assert g.channels[602].sent and "embed" in g.channels[602].sent[-1][1]
+        g.channels[OFFICERS].messages[4242].delete.assert_awaited()   # old panel removed
+        # Unsafe combinations are refused and nothing changes.
+        bad = {**form, "member_role": "20"}
+        text = await (await client.post(f"/settings/{SERVER}/guild/{row['id']}", data=bad)).text()
+        assert "Roles not saved" in text and (await env.db.get_guild_by_id(row["id"]))["member_role_id"] == 11
+        text = await (await client.post(f"/settings/{SERVER}/guild/{row['id']}", data=form)).text()
+        assert "Nothing changed." in text
+        # A guild of another server can't be edited from this one.
+        other = await env.db.add_guild(999, row["game_id"], "Elsewhere", 1, 2)
+        assert (await client.post(f"/settings/{SERVER}/guild/{other}", data=form)).status == 404
+        await client.close()
+    run(go())
+
+
+def test_plain_turns_mentions_into_names():
+    g = SimpleNamespace(get_channel=lambda i: SimpleNamespace(name="general") if i == 1 else None,
+                        get_role=lambda i: SimpleNamespace(name="Officer"), get_member=lambda i: None)
+    assert plain("**Hi** <#1> <@&2> <#9> `x`", g) == "Hi #general @Officer #9 x"

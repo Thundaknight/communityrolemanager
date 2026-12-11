@@ -44,7 +44,8 @@ update any section the change affects.**
 | **Champion roles** | The top player on each level-60 leaderboard (fewest deaths, most quests, most honorable kills) holds a role that moves automatically; `/guild champions` sets the three roles. |
 | **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
 | **Events** | Officer+ and admins run stat-tracking events for a WoW: Forever guild (`/event create`, `start`, `end`): honorable kills, quests or creatures killed gained between start and end, with an optional reward. `/event status` shows the top five while it runs; results go to the welcome channel. |
-| **Daily checks** | Once a day, posts mismatches to each guild's officer channel, and (STFC, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
+| **Daily checks** | Every morning at 8:00 Pacific, posts mismatches to each guild's officer channel, and (STFC, SWGOH, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
+| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): new Discord members, players who joined a guild, in-game roster changes, Glacial Garden pictures, shared videos, the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
 | **Departures** | When someone leaves the Discord server, their roster entries and officer posts are cleared, pending applications are closed, and each affected guild's officers are told. |
@@ -59,8 +60,10 @@ update any section the change affects.**
 
 1. Go to <https://discord.com/developers/applications> and create an application.
 2. **Bot** → reset and copy the token (this is `DISCORD_TOKEN`).
-3. **Bot → Privileged Gateway Intents** → switch on **Server Members Intent**. The bot will not
-   see members without it.
+3. **Bot → Privileged Gateway Intents** → switch on **Server Members Intent** and **Message Content
+   Intent**. The bot will not see members without the first; the [Weather Report](#weather-report) needs
+   the second to count pictures and links. **If an intent the bot asks for is off, the bot can't connect
+   at all** (`PrivilegedIntentsRequired` in the log).
 4. To stop other people inviting the bot, switch off **Bot → Public Bot**.
 
 ### Invite it to a server
@@ -195,7 +198,10 @@ Set in `.env`. Only `DISCORD_TOKEN` is required.
 | `DISCORD_TOKEN` | (required) | Bot token from the developer portal. |
 | `LOG_LEVEL` | `INFO` | Log detail (`DEBUG`, `INFO`, `WARNING`...). |
 | `DB_PATH` | `/data/bot.db` | Database location (set by the Dockerfile; leave alone in Docker). |
-| `ROSTER_CHECK_HOUR_UTC` | `16` | Hour of the daily check, UTC (16 = 8 am PST / 9 am PDT). |
+| `ROSTER_CHECK_TIME` | `08:00` | Time of the daily roster check, `HH:MM` in Pacific time (`EVENT_TIMEZONE`). Keep it before `WEATHER_REPORT_TIME`: the report uses what the check found. Replaces `ROSTER_CHECK_HOUR_UTC`, which is ignored now. |
+| `WEATHER_REPORT_TIME` | `08:30` | Time of the daily [Weather Report](#weather-report), `HH:MM` in Pacific time. |
+| `GEMINI_API_KEY` | empty | Google Gemini API key (Google AI Studio) for the Weather Report's daily quips. Without it the built-in quips are used. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model for the quips. Only change it if Google retires this one. |
 | `BROWSERLESS_URL`, `BROWSERLESS_TOKEN` | empty | Fallback route to stfc.pro if plain requests are blocked. |
 | `ENABLE_COMLINK` | `false` | `true` runs the built-in swgoh-comlink for SWGOH checks. |
 | `COMLINK_APP_NAME` | `arctic-academy-role-bot` | Comlink's app name; keep it stable (it derives guest accounts from it). |
@@ -203,7 +209,7 @@ Set in `.env`. Only `DISCORD_TOKEN` is required.
 | `COMLINK_URL` | empty | Use a Comlink running elsewhere instead of the built-in one. |
 | `BATTLENET_CLIENT_ID`, `BATTLENET_CLIENT_SECRET` | empty | WoW: Forever checks. Create a client at <https://develop.battle.net/access/clients>. |
 | `DEATHS_STAT`, `DEATHS_BG_STATS`, `QUESTS_STAT`, `HONORABLE_KILLS_STAT` | `Total deaths`, empty (detect), `Quests completed`, `Total Honorable Kills` | Names of the Battle.net statistics the level-60 announcement reads. Only change them if the `--stats` test below shows Blizzard calls them something else. `DEATHS_BG_STATS` is a comma-separated list of battleground death statistics to subtract; empty means detect them. |
-| `EVENT_TIMEZONE` | `America/Vancouver` | Time zone for the end times typed into `/event create` and `/event edit` (any IANA name, e.g. `America/Toronto`). The rules come from the `tzdata` package, updated on every rebuild. |
+| `EVENT_TIMEZONE` | `America/Vancouver` | The bot's time zone: end times typed into `/event create` and `/event edit`, the daily roster check, the Weather Report and its "yesterday" (any IANA name, e.g. `America/Toronto`). The rules come from the `tzdata` package (2026.2 or newer has British Columbia on UTC−7 all year), updated on every rebuild. |
 | `CREATURE_KILLS_STAT` | `Creatures killed` | Name of the Battle.net statistic `/event` reads for creatures killed. `/event` also reads `QUESTS_STAT` and `HONORABLE_KILLS_STAT`. Only change it if Blizzard calls it something else. |
 | `EVE_CONTACT` | empty | Email or Discord name CCP asks apps to send. Optional. |
 | `WEB_BASE_URL` | empty | Public address of the [officer web page](#officer-web-page), no trailing slash, e.g. `https://frostgate.stormburst.ca`. |
@@ -295,16 +301,17 @@ Notes:
 
 ## Daily checks
 
-Runs at `ROSTER_CHECK_HOUR_UTC` (default 16:00 UTC) for every guild that is linked, has an
+Runs at `ROSTER_CHECK_TIME` (default 08:00 Pacific) for every guild that is linked, has an
 officer channel and has `/guild dailycheck` on.
 
 1. **Mismatch report** (only posted when something is wrong): role holders not registered,
    registered players missing the role, registered names not found in game, a count of in-game
    members not registered, and failed lookups.
-2. **Guild changes** (STFC and WoW: Forever): who joined and who left the guild in game since the
+2. **Guild changes** (STFC, SWGOH and WoW: Forever): who joined and who left the guild in game since the
    last snapshot, with their Discord names if registered. Warns if more than half the guild
    appears to have left. A failed or empty lookup never counts as everyone leaving; the first run
-   or a relink just sets the baseline.
+   or a relink just sets the baseline. How many joined and left is kept for the 8:30
+   [Weather Report](#weather-report).
 3. **Time in guild:** each snapshot records when a character was first seen. Characters already
    there at the first snapshot show "at least ..." in `/whois` and `/player stats`. The first
    snapshot is also taken when one of those commands is used.
@@ -440,6 +447,37 @@ official rank list. Commands: see [`COMMANDS.md`](COMMANDS.md#rank-ladder-ladder
   next update puts it back at Frostling (appointed ranks are kept); the preview lists these.
 - `/rank` and `/progress` work any time and use the live roster, professions and the last import.
 
+### Weather Report
+
+Every morning at 8:30 Pacific (`WEATHER_REPORT_TIME`) the bot posts yesterday (midnight to midnight
+Pacific) as a snowy weather report, in an icy-blue embed titled **Arctic Academy Weather Station**. It is set
+up on the [web page](#officer-web-page) under **Settings → Weather Report**, and is off until turned on there.
+
+| Line | Counts |
+| --- | --- |
+| 🌡️ Activity reading | Messages from people in every channel everyone can see. The busier the day, the warmer: 🥶 Deep freeze (−35 to −25°C), ❄️ Frigid (−25 to −15°C), 🌨️ Crisp (−15 to −5°C), ☁️ Mild (−5 to +2°C), ☀️ Thaw (+2 to +5°C). The temperature slides within each step as the count climbs; Thaw tops out at +5°C at twice the last count. The four message counts where it moves up a step are set on the Settings page (default 25, 100, 300, 750). |
+| 👋 New members | People (not bots) who joined the Discord server and are still in it. |
+| 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
+| 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
+| 📸 Pictures | Image files posted in the Glacial Garden channel. |
+| 🎬 Videos | Links (YouTube, Spotify, anything) and video files posted in the videos channel. |
+| 🔥 Busiest channel | The public channel with the most messages. |
+| 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
+
+- A line with nothing to report is left out; on a day with nothing at all, nothing is posted.
+- Staff channels never appear: only channels @everyone can see count for the reading, busiest channel and
+  most reacted message. The Garden and videos channels are counted wherever they are. Bot posts, system
+  messages and thread posts aren't counted.
+- The post never pings anyone.
+- **Quips:** each line gets a short on-theme quip, plus an opener and a sign-off. With **AI quips** on and
+  `GEMINI_API_KEY` set, Gemini writes new ones every day. It is only sent the counts, channel names, the
+  date and any holiday (no usernames, no message text); the bot fills in every number and name itself and
+  strips mentions and links from what comes back. If Gemini fails or there is no key, the built-in quips
+  are used.
+- **Send a test report now** on the Settings page posts yesterday's report in the audit log channel.
+- Needs the **Message Content Intent** (see [Discord setup](#create-the-application-once)), and View Channel
+  and Read Message History in the channels it counts.
+
 ### Officer web page
 
 An optional web page at `WEB_BASE_URL` (e.g. `https://frostgate.stormburst.ca`), served by the bot itself on
@@ -450,6 +488,18 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   (Manage Server or the `/config adminrole` role) and members with the **Administrator** permission get in;
   everyone else sees "No access". It is checked on every page load, so losing the role locks you out at
   once. Logins last 7 days; "Log out" ends one.
+- **Settings** (link next to each server's name), in tabs:
+  - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
+    Server can change the admin role).
+  - **Weather Report:** on/off, report channel, Glacial Garden channel, videos channel, AI quips on/off,
+    the activity thresholds, and **Send a test report now**.
+  - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
+    welcome, officer and Join/Leave panel channels. Saving follows the same rules as `/guild roles` and
+    `/guild channels`: a new role is moved onto everyone holding the old one, officer roles can't be the
+    member role, and a channel that is set can be changed but not cleared. Picking another panel channel
+    posts a new Join/Leave panel there and deletes the old one. Pending applications stay where they were
+    posted; new ones go to the new applications channel.
+  - Every change goes to the audit log, marked "(via the web page)".
 - **Guilds:** every guild of each server you can manage, with each registered player's Discord name,
   in-game name and alts. Every table has a search box and sorts by any column when its header is clicked.
 - **WoW: Forever guilds** also show:
@@ -506,6 +556,9 @@ Channel mentions such as `<#123456789>` can be pasted in as they are.
 | WoW: Forever "not found" for a new character | Must be level 10+ and have logged out once. Use the `--raw` test to see Blizzard's fields. |
 | No level-60 announcement | The guild needs an in-game link and a welcome channel, and the character must have been seen below 60 by an earlier scan. Check the log for `Level 60 record ... not available yet`. |
 | Level-60 deaths look too high | Battleground deaths weren't recognised: run the `--stats` test and set `DEATHS_BG_STATS`. |
+| Bot won't connect after an update: `PrivilegedIntentsRequired` | Switch on **Message Content Intent** (and Server Members Intent) under Bot → Privileged Gateway Intents in the developer portal, then restart. |
+| No Weather Report | Check it is on with a channel (Settings → Weather Report), then the log for `Weather Report:` lines. Nothing is posted on a day with nothing to report; **Send a test report now** shows what it would post. |
+| Weather Report quips never change | `GEMINI_API_KEY` isn't set or Gemini is failing: the log says `Weather Report: Gemini ...` with the reason. |
 | Any command error | The user sees "Something went wrong ... It has been logged"; read `docker logs arctic-role-bot`. |
 
 **Backups:** copy `/mnt/user/appdata/arctic-role-bot/bot.db` (stop the container first for a
@@ -546,6 +599,25 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-10 (Weather Report and Settings page)
+- New daily [Weather Report](#weather-report) at 8:30 Pacific: an activity temperature (busier is warmer, a very
+  busy day thaws above 0°C), yesterday's new members, guild joins, in-game
+  roster changes, Glacial Garden pictures, shared videos, busiest channel and most reacted message, as a snowy
+  forecast with quips (written fresh by Gemini when `GEMINI_API_KEY` is set). Off until turned on in Settings.
+- New **Settings** on the [officer web page](#officer-web-page), in tabs: server settings (audit log, stats
+  channel, admin role), the Weather Report options and a test button, and each guild's roles and channels,
+  including moving its Join/Leave panel. Same rules as the slash commands; every change is audit-logged.
+- The daily roster check now runs at **8:00 Pacific** (was 16:00 UTC, 9:00 Pacific), set with
+  `ROSTER_CHECK_TIME`; `ROSTER_CHECK_HOUR_UTC` is no longer used. It also keeps each guild's join and leave
+  counts for the report.
+- No command changes. `/guild roles`, `/guild channels` and `/guild panel` work as before (their logic is
+  now shared with the web page).
+- Setup: **switch on Message Content Intent** in the developer portal (Bot → Privileged Gateway Intents)
+  **before** deploying, or the bot can't connect. Add `GEMINI_API_KEY=` (and optionally `GEMINI_MODEL`,
+  `ROSTER_CHECK_TIME`, `WEATHER_REPORT_TIME`) to `.env`; remove `ROSTER_CHECK_HOUR_UTC`. `tzdata` must be
+  2026.2 or newer (British Columbia on UTC−7 all year). Database upgrade to version 18 (runs
+  automatically). Rebuild the container.
 
 ### 2026-12-08 (dungeon probe)
 - New self-test flag `--dungeons` on the WoW: Forever checker: shows the dungeon/raid statistics and

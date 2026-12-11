@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -328,10 +328,37 @@ _SCHEMA_V16 = "ALTER TABLE ladder ADD COLUMN inactive_since TEXT;"
 # v17: `ladder.demoted_at` (UTC), the last inactivity drop, so a character drops at most one rank per week.
 _SCHEMA_V17 = "ALTER TABLE ladder ADD COLUMN demoted_at TEXT;"
 
+# v18: the daily Weather Report. `weather` holds one row of settings per Discord server; `thresholds` are the
+# message counts (comma separated, rising) where the activity reading turns warmer. `roster_changes` keeps
+# how many characters joined and left each guild in game at the last daily roster check, and on which day
+# (Pacific), so the report can say so without repeating the check.
+_SCHEMA_V18 = """
+CREATE TABLE weather (
+    server_id         INTEGER PRIMARY KEY,
+    enabled           INTEGER NOT NULL DEFAULT 0,
+    channel_id        INTEGER,
+    garden_channel_id INTEGER,
+    videos_channel_id INTEGER,
+    ai_quips          INTEGER NOT NULL DEFAULT 1,
+    thresholds        TEXT    NOT NULL DEFAULT '25,100,300,750'
+);
+CREATE TABLE roster_changes (
+    guild_id   INTEGER PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,
+    day        TEXT    NOT NULL,
+    arrivals   INTEGER NOT NULL,
+    departures INTEGER NOT NULL
+);
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18,
+}
+
+WEATHER_DEFAULTS: dict[str, Any] = {
+    "enabled": 0, "channel_id": None, "garden_channel_id": None, "videos_channel_id": None,
+    "ai_quips": 1, "thresholds": "25,100,300,750",
 }
 
 # Columns /guild commands are allowed to change.
@@ -545,6 +572,54 @@ class Database:
             "ON CONFLICT(guild_id) DO UPDATE SET link = excluded.link, taken_at = excluded.taken_at, "
             "entries = excluded.entries",
             (guild_id, link, now(), json.dumps(entries)),
+        )
+
+    async def save_roster_changes(self, guild_id: int, day: str, arrivals: int, departures: int) -> None:
+        await self._run(
+            "INSERT INTO roster_changes (guild_id, day, arrivals, departures) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET day = excluded.day, arrivals = excluded.arrivals, "
+            "departures = excluded.departures",
+            (guild_id, day, arrivals, departures),
+        )
+
+    async def list_roster_changes(self, server_id: int, day: str) -> list[aiosqlite.Row]:
+        """Guilds of a server whose roster check on `day` (Pacific) found anyone joining or leaving in game."""
+        return await self._all(
+            "SELECT rc.*, gu.name AS name, ga.name AS game_name FROM roster_changes rc "
+            "JOIN guilds gu ON gu.id = rc.guild_id JOIN games ga ON ga.id = gu.game_id "
+            "WHERE gu.server_id = ? AND rc.day = ? AND (rc.arrivals > 0 OR rc.departures > 0) "
+            "ORDER BY ga.name, gu.name",
+            (server_id, day),
+        )
+
+    # ---- weather report -------------------------------------------------------
+    async def get_weather(self, server_id: int) -> dict[str, Any]:
+        row = await self._one("SELECT * FROM weather WHERE server_id = ?", (server_id,))
+        return dict(row) if row is not None else {"server_id": server_id, **WEATHER_DEFAULTS}
+
+    async def set_weather(self, server_id: int, **fields: Any) -> None:
+        unknown = set(fields) - WEATHER_DEFAULTS.keys()
+        if unknown:
+            raise ValueError(f"unknown weather settings {sorted(unknown)}")
+        if not fields:
+            return
+        cols = ", ".join(fields)
+        marks = ", ".join("?" for _ in fields)
+        sets = ", ".join(f"{k} = excluded.{k}" for k in fields)
+        await self._run(
+            f"INSERT INTO weather (server_id, {cols}) VALUES (?, {marks}) ON CONFLICT(server_id) DO UPDATE SET {sets}",
+            (server_id, *fields.values()),
+        )
+
+    async def new_guild_members(self, server_id: int, start: str, end: str) -> list[aiosqlite.Row]:
+        """Players approved or added by an officer between two UTC ISO times, counted per guild.
+        /linkname (source "self") is left out: those players already held the guild's role."""
+        return await self._all(
+            "SELECT gu.name AS name, ga.name AS game_name, COUNT(*) AS joined FROM members m "
+            "JOIN guilds gu ON gu.id = m.guild_id JOIN games ga ON ga.id = gu.game_id "
+            "WHERE m.server_id = ? AND m.source IN ('application', 'manual') AND m.added_at >= ? AND m.added_at < ? "
+            "GROUP BY m.guild_id ORDER BY joined DESC, ga.name, gu.name",
+            (server_id, start, end),
         )
 
     # ---- level 60 -------------------------------------------------------------

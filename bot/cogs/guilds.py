@@ -55,6 +55,99 @@ async def delete_panel(guild: discord.Guild, row) -> None:
         pass
 
 
+ROLE_COLUMNS = ("member_role_id", "officer_role_id", "officer_plus_role_id", "initiate_role_id")
+CHANNEL_COLUMNS = ("applications_channel_id", "welcome_channel_id", "officer_channel_id")
+
+
+def post_problem(channel, me) -> Optional[str]:
+    """Why the bot can't post in a channel, or None if it can."""
+    perms = channel.permissions_for(me)
+    if perms.view_channel and perms.send_messages and perms.embed_links:
+        return None
+    return f"I can't post in {channel.mention}. I need View Channel, Send Messages and Embed Links there."
+
+
+def check_role_changes(row, changes: dict[str, Optional[int]]) -> None:
+    """Refuse role combinations that would hand out officer powers or remove the wrong role."""
+    final = {k: changes.get(k, row[k]) for k in ROLE_COLUMNS}
+    if final["member_role_id"] is None or final["officer_role_id"] is None:
+        raise BotError("A guild always needs a member role and an officer role.")
+    if final["initiate_role_id"] is not None and final["initiate_role_id"] in (final["member_role_id"], final["officer_role_id"]):
+        raise BotError("The initiate role must be different from the member and officer roles.")
+    if final["member_role_id"] in (final["officer_role_id"], final["officer_plus_role_id"]):
+        raise BotError(
+            "The officer and Officer+ roles must be different from the member role, "
+            "because anyone holding an officer role can approve applications."
+        )
+
+
+async def apply_role_changes(bot, guild: discord.Guild, actor, row, changes: dict[str, Optional[int]],
+                             via: str = "") -> tuple[str, int, list[str]]:
+    """Save new guild roles and move existing holders from the old role to the new one (as /guild roles does).
+    Call check_role_changes first. Returns (summary, role swaps, warnings)."""
+    await bot.db.update_guild(row["id"], **changes)
+    warnings = hierarchy_warnings(guild, [guild.get_role(v) for v in changes.values() if v is not None])
+    reason = f"{row['name']} roles changed by {actor}"
+    moved = 0
+
+    async def swap(user_ids, old_id, new_id):
+        nonlocal moved
+        for user_id in user_ids:
+            member = guild.get_member(user_id)
+            if member is None:
+                continue
+            warnings.extend(await change_roles(member, add=[new_id], remove=[old_id], reason=reason))
+            moved += 1
+
+    officers = await bot.db.list_officers(row["id"])
+    if "member_role_id" in changes:
+        await swap(await bot.db.list_member_ids(row["id"]), row["member_role_id"], changes["member_role_id"])
+    if "officer_role_id" in changes:
+        await swap([o["user_id"] for o in officers], row["officer_role_id"], changes["officer_role_id"])
+    if "officer_plus_role_id" in changes:
+        plus = [o["user_id"] for o in officers if o["level"] == OFFICER_PLUS]
+        await swap(plus, row["officer_plus_role_id"], changes["officer_plus_role_id"])
+
+    summary = "\n".join(f"{k.removesuffix('_id').replace('_', ' ')}: {_role(v)}" for k, v in changes.items())
+    await audit(bot, guild, actor, "Guild roles changed", guild_display(row), summary + via)
+    # De-duplicate repeated warnings from many members.
+    return summary, moved, list(dict.fromkeys(warnings))[:10]
+
+
+async def apply_channel_changes(bot, guild: discord.Guild, actor, row, changes: dict[str, int], via: str = "") -> tuple[str, list[str]]:
+    """Save a guild's applications, welcome and officer channels. Returns (summary, warnings)."""
+    await bot.db.update_guild(row["id"], **changes)
+    warnings = []
+    for channel_id in changes.values():
+        channel = guild.get_channel(channel_id)
+        problem = post_problem(channel, guild.me) if channel is not None else f"Channel `{channel_id}` doesn't exist."
+        if problem:
+            warnings.append(problem)
+    summary = "\n".join(f"{k.removesuffix('_channel_id').capitalize()}: {_channel(v)}" for k, v in changes.items())
+    await audit(bot, guild, actor, "Guild channels changed", guild_display(row), summary + via)
+    return summary, warnings
+
+
+async def post_panel(bot, guild: discord.Guild, actor, row, channel, via: str = "") -> list[str]:
+    """Post a guild's Join/Leave panel in `channel` and delete the old one. Raises BotError if it can't post."""
+    problem = post_problem(channel, guild.me)
+    if problem:
+        raise BotError(problem)
+    try:
+        message = await channel.send(embed=panel_embed(row), view=panel_view(row["id"]))
+    except discord.HTTPException as exc:
+        raise BotError(f"I couldn't post the panel in {channel.mention}: {exc}")
+    await delete_panel(guild, row)  # one panel per guild; the old one is replaced
+    await bot.db.update_guild(row["id"], panel_channel_id=channel.id, panel_message_id=message.id)
+    await audit(bot, guild, actor, "Panel posted", guild_display(row), channel.mention + via)
+    warnings = []
+    if row["applications_channel_id"] is None:
+        warnings.append("No applications channel is set, so Join won't work yet. Use `/guild channels`.")
+    if row["welcome_channel_id"] is None:
+        warnings.append("No welcome channel is set, so approved players won't get a welcome message.")
+    return warnings
+
+
 class WelcomeModal(discord.ui.Modal):
     def __init__(self, bot, guild_row):
         super().__init__(title=f"Welcome: {guild_row['name']}"[:45])
@@ -245,48 +338,15 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
             changes["initiate_role_id"] = initiate_role.id
         if clear_initiate_role and row["initiate_role_id"] is not None:
             changes["initiate_role_id"] = None
-        final = {k: changes.get(k, row[k]) for k in ("member_role_id", "officer_role_id", "initiate_role_id")}
-        if final["initiate_role_id"] in (final["member_role_id"], final["officer_role_id"]):
-            raise BotError("The initiate role must be different from the member and officer roles.")
-        plus_final = changes.get("officer_plus_role_id", row["officer_plus_role_id"])
-        if final["member_role_id"] in (final["officer_role_id"], plus_final):
-            raise BotError(
-                "The officer and Officer+ roles must be different from the member role, "
-                "because anyone holding an officer role can approve applications."
-            )
         if not changes:
             raise BotError("Nothing to change. Pick at least one new role.")
+        check_role_changes(row, changes)
 
         # Swapping roles on existing holders can take a while.
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await self.bot.db.update_guild(row["id"], **changes)
-        warnings = hierarchy_warnings(interaction.guild, [member_role, officer_role, officer_plus_role, initiate_role])
-        reason = f"{row['name']} roles changed by {interaction.user}"
-        moved = 0
-
-        async def swap(user_ids, old_id, new_id):
-            nonlocal moved
-            for user_id in user_ids:
-                member = interaction.guild.get_member(user_id)
-                if member is None:
-                    continue
-                warnings.extend(await change_roles(member, add=[new_id], remove=[old_id], reason=reason))
-                moved += 1
-
-        officers = await self.bot.db.list_officers(row["id"])
-        if "member_role_id" in changes:
-            await swap(await self.bot.db.list_member_ids(row["id"]), row["member_role_id"], changes["member_role_id"])
-        if "officer_role_id" in changes:
-            await swap([o["user_id"] for o in officers], row["officer_role_id"], changes["officer_role_id"])
-        if "officer_plus_role_id" in changes:
-            plus = [o["user_id"] for o in officers if o["level"] == OFFICER_PLUS]
-            await swap(plus, row["officer_plus_role_id"], changes["officer_plus_role_id"])
-
-        summary = "\n".join(f"{k.removesuffix('_id').replace('_', ' ')}: {_role(v)}" for k, v in changes.items())
-        await audit(self.bot, interaction.guild, interaction.user, "Guild roles changed", guild_display(row), summary)
+        summary, moved, warnings = await apply_role_changes(self.bot, interaction.guild, interaction.user, row, changes)
         text = f"Updated roles for **{row['name']}**:\n{summary}\nRole swaps applied to existing holders: {moved}."
-        # De-duplicate repeated warnings from many members.
-        await interaction.followup.send(with_warnings(text, list(dict.fromkeys(warnings))[:10]), ephemeral=True)
+        await interaction.followup.send(with_warnings(text, warnings), ephemeral=True)
 
     @app_commands.command(name="champions", description="Set the roles for the level-60 leaderboard champions")
     @app_commands.describe(
@@ -378,17 +438,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
         changes = {k: ch.id for k, ch in picked.items() if ch is not None}
         if not changes:
             raise BotError("Pick at least one channel to set.")
-        await self.bot.db.update_guild(row["id"], **changes)
-        warnings = []
-        me = interaction.guild.me
-        for ch in (c for c in picked.values() if c is not None):
-            perms = ch.permissions_for(me)
-            if not (perms.view_channel and perms.send_messages and perms.embed_links):
-                warnings.append(f"I can't post in {ch.mention}. I need View Channel, Send Messages and Embed Links there.")
-        summary = "\n".join(
-            f"{k.removesuffix('_channel_id').capitalize()}: {_channel(v)}" for k, v in changes.items()
-        )
-        await audit(self.bot, interaction.guild, interaction.user, "Guild channels changed", guild_display(row), summary)
+        summary, warnings = await apply_channel_changes(self.bot, interaction.guild, interaction.user, row, changes)
         await interaction.response.send_message(
             with_warnings(f"Updated channels for **{row['name']}**:\n{summary}", warnings), ephemeral=True
         )
@@ -467,21 +517,7 @@ class Guilds(commands.GroupCog, group_name="guild", group_description="Manage gu
     async def panel(self, interaction: discord.Interaction, guild: str, channel: discord.TextChannel):
         await require_admin(self.bot, interaction)
         row = await require_guild(self.bot, interaction, guild)
-        perms = channel.permissions_for(interaction.guild.me)
-        if not (perms.view_channel and perms.send_messages and perms.embed_links):
-            raise BotError(f"I can't post in {channel.mention}. I need View Channel, Send Messages and Embed Links there.")
-        try:
-            message = await channel.send(embed=panel_embed(row), view=panel_view(row["id"]))
-        except discord.HTTPException as exc:
-            raise BotError(f"I couldn't post the panel in {channel.mention}: {exc}")
-        await delete_panel(interaction.guild, row)  # one panel per guild; the old one is replaced
-        await self.bot.db.update_guild(row["id"], panel_channel_id=channel.id, panel_message_id=message.id)
-        await audit(self.bot, interaction.guild, interaction.user, "Panel posted", guild_display(row), channel.mention)
-        warnings = []
-        if row["applications_channel_id"] is None:
-            warnings.append("No applications channel is set, so Join won't work yet. Use `/guild channels`.")
-        if row["welcome_channel_id"] is None:
-            warnings.append("No welcome channel is set, so approved players won't get a welcome message.")
+        warnings = await post_panel(self.bot, interaction.guild, interaction.user, row, channel)
         await interaction.response.send_message(
             with_warnings(f"Posted the panel for **{row['name']}** in {channel.mention}.", warnings), ephemeral=True
         )

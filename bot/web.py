@@ -32,12 +32,17 @@ import aiohttp
 import discord
 from aiohttp import web
 
+from .cogs.guilds import (
+    CHANNEL_COLUMNS, ROLE_COLUMNS, apply_channel_changes, apply_role_changes, check_role_changes, post_panel,
+    post_problem,
+)
 from .cogs.ladder import LadderData, owner_of, preview
 from .checkers import normalize_name
 from .common import BotError, audit, guild_display, is_admin
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import rank_name, week_start
 from .level60 import entry_key
+from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
 
@@ -164,6 +169,13 @@ form.inline{display:inline}
 input.search{width:100%;max-width:420px;padding:6px 10px;margin:4px 0;border-radius:6px;border:1px solid #2b3a48;background:#0b1118;color:#e6edf3}
 th[data-type]{cursor:pointer;user-select:none} th[data-type]:hover{color:#fff}
 th.asc::after{content:" ▲"} th.desc::after{content:" ▼"} tr.missing td{color:#8b9bab}
+nav.tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #2b3a48;margin:8px 0 16px}
+nav.tabs a{padding:8px 14px;border-radius:6px 6px 0 0;text-decoration:none;color:#8b9bab}
+nav.tabs a.active{background:#16212c;color:#bfe6ff;border:1px solid #2b3a48;border-bottom-color:#16212c;margin-bottom:-1px}
+nav.tabs.sub{border-bottom:0} nav.tabs.sub a.active{border-bottom-color:#2b3a48;border-radius:6px;margin:0}
+.field{display:grid;grid-template-columns:minmax(180px,1fr) 2fr;gap:12px;align-items:start;padding:10px 0;border-bottom:1px solid #2b3a48}
+select,input.text{padding:6px 8px;border-radius:6px;border:1px solid #2b3a48;background:#0b1118;color:#e6edf3;min-width:260px}
+form.settings button{margin-top:14px} h2 a{font-size:14px;font-weight:normal;margin-left:10px}
 """
 
 # Search box and click-to-sort for every table made by table() below. No libraries.
@@ -256,6 +268,11 @@ class WebApp:
             web.post("/guild/{gid}/inactive", self.toggle_inactive),
             web.post("/guild/{gid}/upload", self.upload),
             web.post("/guild/{gid}/apply", self.apply),
+            web.get("/settings/{sid}", self.settings_page),
+            web.post("/settings/{sid}/server", self.save_server),
+            web.post("/settings/{sid}/weather", self.save_weather),
+            web.post("/settings/{sid}/weather/test", self.test_weather),
+            web.post("/settings/{sid}/guild/{gid}", self.save_guild),
         ])
         self.runner: Optional[web.AppRunner] = None
 
@@ -381,7 +398,7 @@ class WebApp:
         parts = ["<h1>Guilds</h1>"]
         for server, _ in servers:
             rows = await self.bot.db.list_guilds(server.id)
-            parts.append(f"<h2>{e(getattr(server, 'name', str(server.id)))}</h2>")
+            parts.append(f"<h2>{e(getattr(server, 'name', str(server.id)))} <a href=\"/settings/{server.id}\">Settings</a></h2>")
             if not rows:
                 parts.append('<p class="muted">No guilds set up.</p>')
                 continue
@@ -589,3 +606,375 @@ class WebApp:
         except BotError as exc:
             text = str(exc)
         return self._page("Applied", f"<h1>Saturday update</h1><pre>{e(md_to_text(text))}</pre>" + back, session)
+
+    # ---- settings (bot admins: server settings, Weather Report, guild channels and roles) ----
+    async def require_server(self, request: web.Request, session: dict):
+        """(Discord server, the user's member object) for /settings/{sid}, if they may use it."""
+        try:
+            sid = int(request.match_info["sid"])
+        except ValueError:
+            raise web.HTTPNotFound()
+        for server, member in await allowed_servers(self.bot, session["uid"]):
+            if server.id == sid:
+                return server, member
+        raise web.HTTPForbidden(text="You don't have access to this server.")
+
+    def _back(self, server, tab: str, msg: str, **extra) -> web.HTTPFound:
+        query = {"tab": tab, **{k: str(v) for k, v in extra.items()}, "msg": msg[:1500]}
+        return web.HTTPFound(f"/settings/{server.id}?" + urlencode(query))
+
+    async def settings_page(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            return self._login_page()
+        server, member = await self.require_server(request, session)
+        tab = request.query.get("tab", "server")
+        if tab not in SETTINGS_TABS:
+            tab = "server"
+        csrf = csrf_token(self.config.secret, session)
+        parts = [f"<h1>Settings: {e(getattr(server, 'name', str(server.id)))}</h1>", '<nav class="tabs">']
+        for key, label in SETTINGS_TABS.items():
+            parts.append(f'<a href="/settings/{server.id}?tab={key}" class="{"active" if key == tab else ""}">{e(label)}</a>')
+        parts.append("</nav>")
+        msg = request.query.get("msg", "")
+        if msg:
+            parts.append(f'<div class="box">{e(msg).replace(chr(10), "<br>")}</div>')
+        if tab == "server":
+            parts.append(await self._server_tab(server, member, csrf))
+        elif tab == "weather":
+            parts.append(await self._weather_tab(server, csrf))
+        else:
+            parts.append(await self._guilds_tab(server, csrf, request.query.get("guild", "")))
+        return self._page("Settings", "".join(parts), session)
+
+    async def _server_tab(self, server, member, csrf: str) -> str:
+        s = await self.bot.db.get_settings(server.id)
+        channels = channel_options(server)
+        admin_role = select("admin_role", role_options(server), s["admin_role_id"], blank="none")
+        if not member.guild_permissions.manage_guild:
+            admin_role += '<p class="muted">Only members with Manage Server can change this.</p>'
+        return (
+            f'<form method="post" action="/settings/{server.id}/server" class="settings">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            + field("Audit log channel", "Where every bot action is logged.",
+                    select("audit_channel", channels, s["audit_channel_id"], blank=None if s["audit_channel_id"] else "not set"))
+            + field("Stats channel", "Limits <code>/player stats</code> to one channel.",
+                    select("stats_channel", channels, s["stats_channel_id"], blank="any channel"))
+            + field("Admin role", "An extra role that counts as bot admin. Manage Server always does.", admin_role)
+            + "<button>Save</button></form>"
+        )
+
+    async def _weather_tab(self, server, csrf: str) -> str:
+        w = await self.bot.db.get_weather(server.id)
+        channels = channel_options(server)
+        thresholds = ", ".join(str(t) for t in thresholds_of(w))
+        has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+        intents = getattr(self.bot, "intents", None)
+        notes = []
+        if not has_key:
+            notes.append("No <code>GEMINI_API_KEY</code> is set, so the built-in quips are used.")
+        if intents is not None and not intents.message_content:
+            notes.append("The Message Content intent is off, so pictures and videos can't be counted.")
+        bands = " · ".join(e(c) for c in CONDITIONS)
+        return (
+            '<p class="muted">Posts yesterday\'s activity every morning at 8:30 Pacific, as a snowy weather report. '
+            "Lines with nothing to report are left out, and nothing is posted on a day with nothing at all.</p>"
+            + "".join(f'<p class="muted">{n}</p>' for n in notes)
+            + f'<form method="post" action="/settings/{server.id}/weather" class="settings">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            + field("Post the report", "", checkbox("enabled", w["enabled"], "On"))
+            + field("Report channel", "Usually #general-chat.",
+                    select("channel", channels, w["channel_id"], blank="not set"))
+            + field("Glacial Garden channel", "Pictures posted here are counted.",
+                    select("garden_channel", channels, w["garden_channel_id"], blank="not counted"))
+            + field("Videos channel", "Links and video files posted here are counted.",
+                    select("videos_channel", channels, w["videos_channel_id"], blank="not counted"))
+            + field("AI quips", "Gemini writes fresh quips each day (it only sees counts and channel names).",
+                    checkbox("ai_quips", w["ai_quips"], "On"))
+            + field("Activity thresholds", f"Messages yesterday where the reading turns warmer: {bands}.",
+                    f'<input name="thresholds" value="{e(thresholds)}" class="text">')
+            + "<button>Save</button></form>"
+            + f'<form method="post" action="/settings/{server.id}/weather/test" style="margin-top:12px">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            '<button class="plain">Send a test report now</button> '
+            '<span class="muted">Posts yesterday\'s report in the audit log channel.</span></form>'
+        )
+
+    async def _guilds_tab(self, server, csrf: str, wanted: str) -> str:
+        rows = await self.bot.db.list_guilds(server.id)
+        if not rows:
+            return '<p class="muted">No guilds set up yet (<code>/guild add</code>).</p>'
+        row = next((r for r in rows if str(r["id"]) == wanted), rows[0])
+        row = await self.bot.db.get_guild_by_id(row["id"])
+        picker = "".join(
+            f'<a href="/settings/{server.id}?tab=guilds&guild={r["id"]}" class="{"active" if r["id"] == row["id"] else ""}">'
+            f'{e(guild_display(r))}</a>' for r in rows
+        )
+        roles, channels = role_options(server), channel_options(server)
+
+        def channel_field(label, help_text, name, column, blank):
+            current = row[column]
+            return field(label, help_text, select(name, channels, current, blank=None if current else blank))
+
+        return (
+            f'<nav class="tabs sub">{picker}</nav>'
+            f'<form method="post" action="/settings/{server.id}/guild/{row["id"]}" class="settings">'
+            f'<input type="hidden" name="csrf" value="{csrf}"><h2>Roles</h2>'
+            '<p class="muted">Changing a role moves everyone who holds the old one to the new one, as '
+            "<code>/guild roles</code> does.</p>"
+            + field("Member role", "Given to approved players.", select("member_role", roles, row["member_role_id"]))
+            + field("Officer role", "", select("officer_role", roles, row["officer_role_id"]))
+            + field("Officer+ role", "", select("officer_plus_role", roles, row["officer_plus_role_id"], blank="none"))
+            + field("Initiate role", "Removed when a player is approved.",
+                    select("initiate_role", roles, row["initiate_role_id"], blank="none"))
+            + "<h2>Channels</h2>"
+            + channel_field("Applications", "Where applications are posted for officers.", "applications_channel",
+                            "applications_channel_id", "not set")
+            + channel_field("Welcome", "Where approved players are welcomed.", "welcome_channel", "welcome_channel_id",
+                            "not set")
+            + channel_field("Officer", "Where the daily roster check reports.", "officer_channel", "officer_channel_id",
+                            "not set")
+            + channel_field("Join/Leave panel", "Picking another channel deletes the old panel and posts a new one.",
+                            "panel_channel", "panel_channel_id", "no panel")
+            + "<button>Save</button></form>"
+        )
+
+    def _channel_or_none(self, server, form, name: str):
+        value = str(form.get(name, "")).strip()
+        if not value:
+            return None
+        channel = server.get_channel(int(value)) if value.isdigit() else None
+        if channel is None or channel not in getattr(server, "text_channels", []):
+            raise BotError("That channel doesn't exist any more. Reload the page and try again.")
+        return channel
+
+    def _role_or_none(self, server, form, name: str):
+        value = str(form.get(name, "")).strip()
+        if not value:
+            return None
+        role = server.get_role(int(value)) if value.isdigit() else None
+        if role is None or role.is_default() or role.managed:
+            raise BotError("That role can't be used. Reload the page and try again.")
+        return role
+
+    async def save_server(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        s = await self.bot.db.get_settings(server.id)
+        done, problems = [], []
+        try:
+            audit_channel = self._channel_or_none(server, form, "audit_channel")
+            stats_channel = self._channel_or_none(server, form, "stats_channel")
+            admin_role = self._role_or_none(server, form, "admin_role")
+        except BotError as exc:
+            raise self._back(server, "server", str(exc))
+        if audit_channel is not None and audit_channel.id != s["audit_channel_id"]:
+            problem = post_problem(audit_channel, server.me)
+            if problem:
+                problems.append(problem)
+            else:
+                await self.bot.db.set_setting(server.id, "audit_channel_id", audit_channel.id)
+                await audit(self.bot, server, member, "Audit log channel set", audit_channel.mention + VIA)
+                done.append(f"Audit log: #{audit_channel.name}")
+        new_stats = stats_channel.id if stats_channel else None
+        if new_stats != s["stats_channel_id"]:
+            problem = post_problem(stats_channel, server.me) if stats_channel else None
+            if problem:
+                problems.append(problem)
+            else:
+                await self.bot.db.set_setting(server.id, "stats_channel_id", new_stats)
+                await audit(self.bot, server, member, "Stats channel set",
+                            (stats_channel.mention if stats_channel else "cleared") + VIA)
+                done.append(f"Stats channel: {'#' + stats_channel.name if stats_channel else 'any channel'}")
+        new_admin = admin_role.id if admin_role else None
+        if new_admin != s["admin_role_id"]:
+            if not member.guild_permissions.manage_guild:
+                problems.append("Only members with Manage Server can change the admin role.")
+            else:
+                await self.bot.db.set_setting(server.id, "admin_role_id", new_admin)
+                await audit(self.bot, server, member, "Admin role set", (admin_role.mention if admin_role else "cleared") + VIA)
+                done.append(f"Admin role: {'@' + admin_role.name if admin_role else 'none'}")
+        raise self._back(server, "server", report(done, problems, server))
+
+    async def save_weather(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        try:
+            channel = self._channel_or_none(server, form, "channel")
+            garden = self._channel_or_none(server, form, "garden_channel")
+            videos = self._channel_or_none(server, form, "videos_channel")
+            thresholds = parse_thresholds(form.get("thresholds", ""))
+        except (BotError, ValueError) as exc:
+            raise self._back(server, "weather", str(exc))
+        enabled = form.get("enabled") == "1"
+        if enabled and channel is None:
+            raise self._back(server, "weather", "Pick a report channel before turning the report on. Nothing was saved.")
+        if channel is not None and (problem := post_problem(channel, server.me)):
+            raise self._back(server, "weather", plain(problem, server) + " Nothing was saved.")
+        warnings = []
+        for ch in (garden, videos):
+            if ch is not None:
+                perms = ch.permissions_for(server.me)
+                if not (perms.view_channel and perms.read_message_history):
+                    warnings.append(f"I can't read #{ch.name}. I need View Channel and Read Message History there.")
+        new = {
+            "enabled": int(enabled), "channel_id": channel.id if channel else None,
+            "garden_channel_id": garden.id if garden else None, "videos_channel_id": videos.id if videos else None,
+            "ai_quips": int(form.get("ai_quips") == "1"), "thresholds": ",".join(str(t) for t in thresholds),
+        }
+        old = await self.bot.db.get_weather(server.id)
+        changed = {k: v for k, v in new.items() if old.get(k) != v}
+        if not changed:
+            raise self._back(server, "weather", report([], warnings, server) if warnings else "Nothing changed.")
+        await self.bot.db.set_weather(server.id, **changed)
+        summary = "\n".join(f"{WEATHER_LABELS[k]}: {describe_weather(server, k, v)}" for k, v in changed.items())
+        await audit(self.bot, server, member, "Weather Report settings changed", "", summary + VIA)
+        raise self._back(server, "weather", report(["Saved.", *summary.split("\n")], warnings, server))
+
+    async def test_weather(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        await self._form(request, session)
+        cog = self.bot.get_cog("WeatherReport")
+        if cog is None:
+            raise self._back(server, "weather", "The Weather Report isn't loaded.")
+        try:
+            result = await cog.post(server, test=True)
+        except discord.HTTPException as exc:
+            result = f"Discord refused the test post: {exc}"
+        raise self._back(server, "weather", result)
+
+    async def save_guild(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        try:
+            gid = int(request.match_info["gid"])
+        except ValueError:
+            raise web.HTTPNotFound()
+        row = await self.bot.db.get_guild_by_id(gid)
+        if row is None or row["server_id"] != server.id:
+            raise web.HTTPNotFound()
+        back = {"guild": row["id"]}
+        try:
+            roles = {col: self._role_or_none(server, form, col.removesuffix("_id")) for col in ROLE_COLUMNS}
+            channels = {col: self._channel_or_none(server, form, col.removesuffix("_id")) for col in CHANNEL_COLUMNS}
+            panel = self._channel_or_none(server, form, "panel_channel")
+        except BotError as exc:
+            raise self._back(server, "guilds", str(exc), **back)
+
+        done, problems = [], []
+        role_changes = {col: (r.id if r else None) for col, r in roles.items() if (r.id if r else None) != row[col]}
+        if role_changes:
+            try:
+                check_role_changes(row, role_changes)
+                _, moved, warnings = await apply_role_changes(self.bot, server, member, row, role_changes, via=VIA)
+                done += [f"{ROLE_LABELS[c]}: {'@' + roles[c].name if roles[c] else 'none'}" for c in role_changes]
+                done.append(f"Role swaps applied to existing holders: {moved}")
+                problems += warnings
+            except BotError as exc:
+                problems.append(f"Roles not saved: {exc}")
+        # A channel that is set can only be changed, not cleared (as with /guild channels).
+        channel_changes = {col: ch.id for col, ch in channels.items() if ch is not None and ch.id != row[col]}
+        if channel_changes:
+            _, warnings = await apply_channel_changes(self.bot, server, member, row, channel_changes, via=VIA)
+            done += [f"{CHANNEL_LABELS[c]} channel: #{channels[c].name}" for c in channel_changes]
+            problems += warnings
+        if panel is not None and panel.id != row["panel_channel_id"]:
+            fresh = await self.bot.db.get_guild_by_id(row["id"])   # the panel needs the channels saved above
+            try:
+                problems += await post_panel(self.bot, server, member, fresh, panel, via=VIA)
+                done.append(f"Join/Leave panel moved to #{panel.name}")
+            except BotError as exc:
+                problems.append(f"Panel not moved: {exc}")
+        if not done and not problems:
+            raise self._back(server, "guilds", "Nothing changed.", **back)
+        raise self._back(server, "guilds", report(done, problems, server), **back)
+
+
+# ---- settings page helpers -----------------------------------------------------------------------
+SETTINGS_TABS = {"server": "Server", "weather": "Weather Report", "guilds": "Guilds"}
+VIA = "\n(via the web page)"
+ROLE_LABELS = {"member_role_id": "Member role", "officer_role_id": "Officer role",
+               "officer_plus_role_id": "Officer+ role", "initiate_role_id": "Initiate role"}
+CHANNEL_LABELS = {"applications_channel_id": "Applications", "welcome_channel_id": "Welcome",
+                  "officer_channel_id": "Officer"}
+WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "garden_channel_id": "Glacial Garden channel",
+                  "videos_channel_id": "Videos channel", "ai_quips": "AI quips", "thresholds": "Activity thresholds"}
+_MENTION = re.compile(r"<(#|@&|@!?)(\d+)>")
+
+
+def plain(text: str, server=None) -> str:
+    """Bot text (markdown, mentions) as plain text for the page."""
+    def name(m):
+        kind, ident = m.group(1), int(m.group(2))
+        if server is not None:
+            obj = server.get_channel(ident) if kind == "#" else server.get_role(ident) if kind == "@&" else server.get_member(ident)
+            if obj is not None:
+                return ("#" if kind == "#" else "@") + getattr(obj, "name", str(ident))
+        return {"#": "#", "@&": "@"}.get(kind, "@") + str(ident)
+    return _MENTION.sub(name, text).replace("**", "").replace("`", "")
+
+
+def report(done: list[str], problems: list[str], server=None) -> str:
+    lines = list(done) or ["Nothing was changed."]
+    if problems:
+        lines += ["", "Needs attention:"] + [f"- {plain(p, server)}" for p in problems]
+    return "\n".join(lines)
+
+
+def describe_weather(server, key: str, value) -> str:
+    if key in ("enabled", "ai_quips"):
+        return "on" if value else "off"
+    if key.endswith("_channel_id") or key == "channel_id":
+        channel = server.get_channel(value) if value else None
+        return f"#{channel.name}" if channel is not None else "not set"
+    return str(value)
+
+
+def channel_options(server) -> list[tuple[int, str]]:
+    channels = sorted(getattr(server, "text_channels", []),
+                      key=lambda c: (getattr(getattr(c, "category", None), "position", -1), c.position))
+    out = []
+    for c in channels:
+        category = getattr(c, "category", None)
+        out.append((c.id, f"#{c.name}" + (f"  ({category.name})" if category is not None else "")))
+    return out
+
+
+def role_options(server) -> list[tuple[int, str]]:
+    roles = [r for r in getattr(server, "roles", []) if not r.is_default() and not r.managed]
+    return [(r.id, f"@{r.name}") for r in sorted(roles, key=lambda r: r.position, reverse=True)]
+
+
+def select(name: str, options: list[tuple[int, str]], current: Optional[int], blank: Optional[str] = None) -> str:
+    """A dropdown. `blank` adds an empty choice with that label (e.g. "none"). A current value that is no
+    longer in the server (deleted) is kept as its own choice, so saving the form doesn't silently change it."""
+    items = []
+    if blank is not None:
+        items.append(f'<option value=""{" selected" if current is None else ""}>— {e(blank)} —</option>')
+    known = {ident for ident, _ in options}
+    if current is not None and current not in known:
+        items.append(f'<option value="" selected>missing ({current}), pick another</option>')
+    for ident, label in options:
+        items.append(f'<option value="{ident}"{" selected" if ident == current else ""}>{e(label)}</option>')
+    return f'<select name="{e(name)}">{"".join(items)}</select>'
+
+
+def checkbox(name: str, value, label: str) -> str:
+    return f'<label><input type="checkbox" name="{e(name)}" value="1"{" checked" if value else ""}> {e(label)}</label>'
+
+
+def field(label: str, help_html: str, control: str) -> str:
+    help_part = f'<div class="muted">{help_html}</div>' if help_html else ""
+    return f'<div class="field"><div><strong>{e(label)}</strong>{help_part}</div><div>{control}</div></div>'

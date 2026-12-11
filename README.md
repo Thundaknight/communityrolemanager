@@ -13,7 +13,8 @@ and run daily.
 
 1. Go to <https://discord.com/developers/applications> and create an application.
 2. Under **Bot**, reset and copy the token.
-3. Under **Bot → Privileged Gateway Intents**, switch on **Server Members Intent**.
+3. Under **Bot → Privileged Gateway Intents**, switch on **Server Members Intent** and **Message Content
+   Intent** (the Weather Report counts pictures and links). The bot can't connect if either is off.
 4. Under **OAuth2 → URL Generator**, tick the scopes `bot` and `applications.commands`, and the
    permissions Manage Roles, View Channels, Send Messages, Embed Links, Read Message History.
    Open the generated URL and add the bot to Arctic Academy.
@@ -226,7 +227,15 @@ Bot admins and server administrators can log in with Discord at `WEB_BASE_URL` t
 (Discord name, in-game name, alts) and, for WoW: Forever, upload the GuildOS Roster for the Saturday update
 and mark characters inactive. Set `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` and
 `WEB_SESSION_SECRET` in `.env`, add `<WEB_BASE_URL>/callback` as an OAuth2 redirect, and proxy port 8094.
-See [Officer web page](BOT_GUIDE.md#officer-web-page) in the guide.
+Its **Settings** tabs change server settings, each guild's roles and channels (including moving its Join/Leave
+panel) and the Weather Report. See [Officer web page](BOT_GUIDE.md#officer-web-page) in the guide.
+
+## Weather Report
+
+Every morning at 8:30 Pacific the bot posts yesterday as a snowy weather report: new members, guild joins,
+in-game roster changes (from the 8:00 roster check), Glacial Garden pictures, shared videos, the busiest
+channel and the most reacted message. Turn it on under the web page's Settings → Weather Report. Set
+`GEMINI_API_KEY` in `.env` for fresh quips each day. See [Weather Report](BOT_GUIDE.md#weather-report).
 
 ## Commands
 

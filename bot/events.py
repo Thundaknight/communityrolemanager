@@ -16,7 +16,7 @@ import json
 import os
 from importlib import resources
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -70,6 +70,23 @@ def _zone(key: str) -> ZoneInfo:
             return ZoneInfo.from_file(fh, key=key)
     except (ModuleNotFoundError, FileNotFoundError, IsADirectoryError, ValueError):
         return ZoneInfo(key)
+
+
+def local_today(now: Optional[datetime] = None) -> date:
+    """Today's date in the bot's time zone (EVENT_TIMEZONE, default Pacific time)."""
+    return (now or datetime.now(timezone.utc)).astimezone(event_zone()).date()
+
+
+def daily_time(env_name: str, default: str) -> time:
+    """A time of day for a daily task, read from `env_name` as HH:MM in the bot's time zone. A bad value
+    falls back to `default`."""
+    for text in (os.environ.get(env_name, ""), default):
+        try:
+            hour, minute = (int(part) for part in text.strip().split(":"))
+            return time(hour % 24, minute % 60, tzinfo=event_zone())
+        except ValueError:
+            continue
+    raise ValueError(f"bad default time {default!r}")
 
 
 def parse_end(text: str, now: Optional[datetime] = None) -> str:

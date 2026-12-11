@@ -28,6 +28,7 @@ EXTENSIONS = (
     "bot.cogs.level60",
     "bot.cogs.events",
     "bot.cogs.ladder",
+    "bot.cogs.weather",
 )
 
 
@@ -69,6 +70,7 @@ class RoleBot(commands.Bot):
     def __init__(self, config: Config):
         intents = discord.Intents.default()
         intents.members = True  # privileged: enable "Server Members Intent" in the developer portal
+        intents.message_content = True  # privileged: enable "Message Content Intent" (Weather Report)
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,

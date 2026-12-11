@@ -23,6 +23,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from ..checkers import CheckError, Roster, get_checker, get_roster, normalize_name
+from ..events import daily_time, local_today
 from ..tenure import build_snapshot, snapshot_of, tenure_text, today as _today
 from .players import RosterView
 from ..common import BotError, guild_autocomplete, guild_display, is_officer_or_admin, require_guild
@@ -32,11 +33,12 @@ log = logging.getLogger("rolebot")
 MAX_LISTED = 25
 
 
-def _check_hour() -> int:
-    try:
-        return int(os.environ.get("ROSTER_CHECK_HOUR_UTC", "16")) % 24
-    except ValueError:
-        return 16
+def _check_time() -> datetime.time:
+    """ROSTER_CHECK_TIME, HH:MM in the bot's time zone (Pacific). It runs before the 8:30 Weather Report,
+    which reports the in-game joins and leaves this check found."""
+    if os.environ.get("ROSTER_CHECK_HOUR_UTC"):
+        log.warning("ROSTER_CHECK_HOUR_UTC is no longer used; set ROSTER_CHECK_TIME (Pacific, e.g. 08:00) instead")
+    return daily_time("ROSTER_CHECK_TIME", "08:00")
 
 
 @dataclass
@@ -241,7 +243,7 @@ class RosterCheck(commands.Cog):
     async def cog_unload(self) -> None:
         self.daily.cancel()
 
-    @tasks.loop(time=datetime.time(hour=_check_hour(), tzinfo=datetime.timezone.utc))
+    @tasks.loop(time=_check_time())
     async def daily(self) -> None:
         try:
             await self.run_all()
@@ -334,6 +336,9 @@ class RosterCheck(commands.Cog):
                 log.warning("Could not post guild changes for %s: %s", guild_display(full), exc)
                 return 0
         await self.bot.db.save_snapshot(full["id"], full["ingame_link"], current)
+        if previous is not None and previous["link"] == full["ingame_link"]:
+            # For the Weather Report: only a real comparison counts, not a first run or a relink.
+            await self.bot.db.save_roster_changes(full["id"], local_today().isoformat(), len(arrivals), len(departed))
         return posted
 
     async def _owner_map(self, checker, full, api: Roster) -> dict:
