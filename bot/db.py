@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -415,10 +415,29 @@ DROP TABLE weather_watches;
 ALTER TABLE weather_watches_new RENAME TO weather_watches;
 """
 
+# v23: Saturday updates that were applied, so one can be voided from the officer web page. `at` equals the `at` of
+# the run's `ladder_history` rows; `message_ids` are the promotion post's messages in `channel_id` (comma
+# separated), kept so a void can delete them. Runs before this version are filled in from the history.
+_SCHEMA_V23 = """
+CREATE TABLE ladder_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id    INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+    at          TEXT    NOT NULL,
+    by_user     INTEGER,
+    channel_id  INTEGER,
+    message_ids TEXT,
+    voided_at   TEXT,
+    voided_by   INTEGER,
+    UNIQUE (guild_id, at)
+);
+INSERT INTO ladder_runs (guild_id, at, by_user)
+    SELECT guild_id, at, MAX(by_user) FROM ladder_history WHERE reason IN ('promote', 'demote', 'reset') GROUP BY guild_id, at;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
@@ -973,8 +992,9 @@ class Database:
         """One Saturday update, in one transaction: the imported values for every roster character
         (dicts with key, name, class_name, attendance, last_seen, joined, and optionally imported_at when an
         earlier import is being reused), then the rank changes as (key, name, new rank, reason). "promote" sets
-        `promoted_at` and "demote" sets `demoted_at`."""
-        at = now()
+        `promoted_at` and "demote" sets `demoted_at`. Returns the run's time (its `ladder_runs` row exists when
+        anything changed). Microsecond precision, so two runs never share a time (`at` identifies a run)."""
+        at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         try:
             for i in imports:
                 await self._ensure_ladder(guild_id, i["key"], i["name"])
@@ -986,10 +1006,82 @@ class Database:
                 )
             for key, name, new_rank, reason in changes:
                 await self._write_rank(guild_id, key, name, new_rank, reason, by_user, promoted=reason in ("promote", "demote"), at=at)
+            if changes:
+                await self.conn.execute(
+                    "INSERT INTO ladder_runs (guild_id, at, by_user) VALUES (?, ?, ?)", (guild_id, at, by_user))
             await self.conn.commit()
         except Exception:
             await self.conn.rollback()
             raise
+        return at
+
+    async def set_run_posts(self, guild_id: int, at: str, channel_id: int, message_ids: list[int]) -> None:
+        """Remember the promotion post of the run at `at`, so voiding the run can delete it."""
+        await self._run("UPDATE ladder_runs SET channel_id = ?, message_ids = ? WHERE guild_id = ? AND at = ?",
+                        (channel_id, ",".join(str(m) for m in message_ids), guild_id, at))
+
+    async def list_ladder_runs(self, guild_id: int, limit: int = 5) -> list[aiosqlite.Row]:
+        """The latest applied Saturday updates, newest first, with how many promotions, drops and resets each made."""
+        return await self._all(
+            "SELECT r.*, "
+            "(SELECT COUNT(*) FROM ladder_history h WHERE h.guild_id = r.guild_id AND h.at = r.at AND h.reason = 'promote') AS promotions, "
+            "(SELECT COUNT(*) FROM ladder_history h WHERE h.guild_id = r.guild_id AND h.at = r.at AND h.reason = 'demote') AS drops, "
+            "(SELECT COUNT(*) FROM ladder_history h WHERE h.guild_id = r.guild_id AND h.at = r.at AND h.reason = 'reset') AS resets "
+            "FROM ladder_runs r WHERE r.guild_id = ? ORDER BY r.id DESC LIMIT ?", (guild_id, limit))
+
+    async def void_ladder_run(self, guild_id: int, at: str, by_user: Optional[int]) -> dict[str, Any]:
+        """Void the latest applied Saturday update (only the latest not yet voided, so later runs never build on a
+        voided one). Each character it changed goes back to the rank it had, and its promotion and drop marks go
+        back to what they were, so the next update can promote it again. A character whose rank has changed
+        since (by hand, or by a later update) is left alone. Raises ValueError when the run can't be voided.
+        Returns {"reverted": [(key, name, from, to)], "skipped": [name], "channel_id", "message_ids"}."""
+        run = await self._one("SELECT * FROM ladder_runs WHERE guild_id = ? AND at = ?", (guild_id, at))
+        if run is None:
+            raise ValueError("That Saturday update isn't on record.")
+        if run["voided_at"]:
+            raise ValueError("That Saturday update was already voided.")
+        latest = await self._one(
+            "SELECT at FROM ladder_runs WHERE guild_id = ? AND voided_at IS NULL ORDER BY id DESC LIMIT 1", (guild_id,))
+        if latest["at"] != at:
+            raise ValueError("Only the latest Saturday update can be voided. Void the newer one first.")
+        rows = await self._all(
+            "SELECT * FROM ladder_history WHERE guild_id = ? AND at = ? AND reason IN ('promote', 'demote', 'reset') "
+            "ORDER BY id", (guild_id, at))
+        changed: dict[str, list] = {}
+        for r in rows:
+            changed.setdefault(r["char_key"], []).append(r)
+        stamp, reverted, skipped = now(), [], []
+        try:
+            for key, group in changed.items():
+                first, last = group[0], group[-1]
+                cur = await self._one("SELECT rank FROM ladder WHERE guild_id = ? AND char_key = ?", (guild_id, key))
+                if cur is None or cur["rank"] != last["new_rank"]:
+                    skipped.append(first["ingame_name"])
+                    continue
+
+                async def before(extra: str = ""):
+                    row = await self._one(
+                        "SELECT at FROM ladder_history WHERE guild_id = ? AND char_key = ? AND at < ? " + extra +
+                        "ORDER BY id DESC LIMIT 1", (guild_id, key, at))
+                    return row["at"] if row else None
+                await self.conn.execute(
+                    "UPDATE ladder SET rank = ?, rank_since = ?, promoted_at = ?, demoted_at = ? "
+                    "WHERE guild_id = ? AND char_key = ?",
+                    (first["old_rank"], await before(), await before("AND reason = 'promote' "),
+                     await before("AND reason = 'demote' "), guild_id, key))
+                await self.conn.execute(
+                    "INSERT INTO ladder_history (guild_id, char_key, ingame_name, old_rank, new_rank, reason, by_user, at) "
+                    "VALUES (?, ?, ?, ?, ?, 'void', ?, ?)",
+                    (guild_id, key, first["ingame_name"], last["new_rank"], first["old_rank"], by_user, stamp))
+                reverted.append((key, first["ingame_name"], last["new_rank"], first["old_rank"]))
+            await self.conn.execute(
+                "UPDATE ladder_runs SET voided_at = ?, voided_by = ? WHERE id = ?", (stamp, by_user, run["id"]))
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
+        ids = [int(m) for m in (run["message_ids"] or "").split(",") if m]
+        return {"reverted": reverted, "skipped": skipped, "channel_id": run["channel_id"], "message_ids": ids}
 
     async def ladder_history(self, guild_id: int, char_key: str, limit: int = 3) -> list[aiosqlite.Row]:
         return await self._all(

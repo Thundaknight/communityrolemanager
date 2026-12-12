@@ -235,3 +235,70 @@ def test_header_nav_and_settings_link(bnet):
         assert r.status == 302 and r.headers["Location"] == f"/settings/{SERVER}"
         await client.close()
     run(go())
+
+
+def test_set_rank_and_void_run(bnet):
+    async def go():
+        import aiohttp
+        env, row, cog, ann = await world(bnet)
+        app, client = await client_for(env, cog, user=env.admin.id)
+        session = await log_in(client)
+        csrf = csrf_token(SECRET, session)
+        gid = row["id"]
+
+        async def run_update():
+            form = aiohttp.FormData()
+            form.add_field("csrf", csrf)
+            form.add_field("roster", CSV, filename="Roster.csv", content_type="text/csv")
+            text = await (await client.post(f"/guild/{gid}/upload", data=form)).text()
+            token = re.search(r'name="token" value="([^"]+)"', text)[1]
+            return await (await client.post(f"/guild/{gid}/apply", data={"csrf": csrf, "token": token})).text()
+
+        assert "Applied: 2 promotion(s)" in await run_update()
+        text = await (await client.get(f"/guild/{gid}")).text()
+        assert "Applied Saturday updates" in text and "2 promotion(s)" in text and "Void this update" in text
+        assert 'name="rank"' in text and "Set rank" in text
+        at = (await env.db.list_ladder_runs(gid))[0]["at"]
+
+        # Void it: Ann goes back to Frostling, the promotion mark is cleared, and the same update can run again.
+        deleted = []
+
+        class Partial:
+            def __init__(self, mid): self.mid = mid
+            async def delete(self): deleted.append(self.mid)
+        env.guild.channel(WELCOME).get_partial_message = Partial          # the promotion post it remembered
+        await env.db.set_run_posts(gid, at, WELCOME, [111, 112])
+        r = await client.post(f"/guild/{gid}/void", data={"at": at})
+        assert r.status == 403                                                            # no CSRF token
+        text = await (await client.post(f"/guild/{gid}/void", data={"at": at, "csrf": csrf})).text()
+        assert "Voided: 2 rank(s) put back" in text and "Voided 20" in text and "Void this update" not in text
+        assert deleted == [111, 112] and "couldn" not in text           # promotion post deleted
+        after = await env.db.get_ladder(gid, "ann-climber")
+        assert after["rank"] == 1 and after["promoted_at"] is None
+        assert (await env.db.ladder_history(gid, "ann-climber", 1))[0]["reason"] == "void"
+        text = await (await client.post(f"/guild/{gid}/void", data={"at": at, "csrf": csrf})).text()
+        assert "already voided" in text
+        assert "Applied: 2 promotion(s)" in await run_update()                            # rerun promotes again
+        assert (await env.db.get_ladder(gid, "ann-climber"))["rank"] == 2
+
+        # Set a rank by hand: not a promotion, Discord roles follow, appointed ranks included.
+        r = await client.post(f"/guild/{gid}/rank", data={"key": "ann-climber", "rank": "3"})
+        assert r.status == 403
+        text = await (await client.post(f"/guild/{gid}/rank", data={"key": "ann-climber", "rank": "3", "csrf": csrf})).text()
+        assert "Ann Climber: Pupil → Scholar." in text
+        assert (await env.db.get_ladder(gid, "ann-climber"))["rank"] == 3
+        assert "already Scholar" in await (await client.post(
+            f"/guild/{gid}/rank", data={"key": "ann-climber", "rank": "3", "csrf": csrf})).text()
+        assert (await client.post(f"/guild/{gid}/rank", data={"key": "ann-climber", "rank": "99", "csrf": csrf})).status == 400
+        assert "on the in-game roster any more" in await (await client.post(
+            f"/guild/{gid}/rank", data={"key": "nobody", "rank": "2", "csrf": csrf})).text()
+
+        # Voiding the latest update leaves Ann alone (her rank changed since) and still puts Bob back.
+        at = (await env.db.list_ladder_runs(gid))[0]["at"]
+        text = await (await client.post(f"/guild/{gid}/void", data={"at": at, "csrf": csrf})).text()
+        assert "Voided: 1 rank(s) put back" in text and "left alone" in text and "Ann Climber" in text
+        assert (await env.db.get_ladder(gid, "ann-climber"))["rank"] == 3
+        # Another guild's admin can't reach it; a run that isn't the latest open one can't be voided.
+        assert "on record" in await (await client.post(f"/guild/{gid}/void", data={"at": "nope", "csrf": csrf})).text()
+        await client.close()
+    run(go())

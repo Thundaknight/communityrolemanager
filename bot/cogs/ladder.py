@@ -528,7 +528,7 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
                     skipped.append(group[0].name)
                     continue
                 changes += group
-            await self.bot.db.apply_ladder(
+            at = await self.bot.db.apply_ladder(
                 row["id"], plan.imports, [(c.key, c.name, c.new, c.kind) for c in changes], actor.id,
             )
             row = await self.bot.db.get_guild_by_id(row["id"])
@@ -538,7 +538,10 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
             except BotError as exc:
                 warnings = [f"Discord roles weren't updated: {exc}"]
             promotions = [c for c in changes if c.kind == PROMOTE]
-            posted = await post_promotions(discord_guild, row, promotions, plan.owners)
+            sent: list = []
+            posted = await post_promotions(discord_guild, row, promotions, plan.owners, sent)
+            if sent:
+                await self.bot.db.set_run_posts(row["id"], at, row["welcome_channel_id"], sent)
             await post_officer_summary(discord_guild, row, changes, plan.owners, skipped, warnings)
             counts = summary_counts(changes)
             await audit(self.bot, discord_guild, actor, "Ladder update applied", guild_display(row), counts)
@@ -684,8 +687,10 @@ def promotion_lines(promotions: list[Change], owners: dict, guild: discord.Guild
     return lines
 
 
-async def post_promotions(guild: discord.Guild, row, promotions: list[Change], owners: dict) -> bool:
-    """One post in the welcome channel (more only if it can't fit in one message). True when it went out."""
+async def post_promotions(guild: discord.Guild, row, promotions: list[Change], owners: dict,
+                          sent: Optional[list] = None) -> bool:
+    """One post in the welcome channel (more only if it can't fit in one message). True when it went out. The ids
+    of the messages sent are added to `sent`, so a voided update can delete them."""
     if not promotions:
         return True
     channel = guild.get_channel(row["welcome_channel_id"]) if row["welcome_channel_id"] else None
@@ -712,10 +717,12 @@ async def post_promotions(guild: discord.Guild, row, promotions: list[Change], o
         content = contents[i] if i < len(contents) else None
         users = [discord.Object(id=int(m)) for m in re.findall(r"<@(\d+)>", content or "")]
         try:
-            await channel.send(
+            message = await channel.send(
                 content, embeds=batches[i] if i < len(batches) else [],
                 allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=users),
             )
+            if sent is not None and getattr(message, "id", None):
+                sent.append(message.id)
         except discord.HTTPException as exc:
             log.warning("Could not post the promotions for %s: %s", row["name"], exc)
             ok = False

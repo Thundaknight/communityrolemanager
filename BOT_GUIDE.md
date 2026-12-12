@@ -531,12 +531,23 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
     the last import's attendance and last seen), for the same preview as `/ladder update`; **Apply** does
     exactly what the command does (promotion post, officer summary, roles). A preview expires after 15 minutes.
   - **Roster:** one table merging the Battle.net roster with the bot's registrations: character, main or
-    "alt of <main>" (or "unlinked"), Discord name, level, rank, status and a **Mark inactive / Mark active**
+    "alt of <main>" (or "unlinked"), Discord name, level, rank, status, a rank dropdown with **Set rank** and a **Mark inactive / Mark active**
     button. Registered characters Battle.net doesn't list (under level 10, not logged out yet, or gone from
     the in-game guild) are shown greyed out as "Not on the in-game roster". A marked character counts as last seen 7 days before the mark
     (it overrides GuildOS's `LastSeen`): it can't be promoted, and once that reaches 30+ days it drops one
     rank per Saturday update, shown in the preview first (never below what its level and time in the
     guild earn). It stays marked until Mark active is pressed. Every toggle goes to the audit log.
+
+  - **Set rank:** pick a rank in a character's dropdown and press **Set rank** (same as `/ladder set rank`:
+    the rank is saved at once and Discord roles follow, it is not counted as that week's promotion, and the next
+    Saturday update works from the new rank). Any rank can be set, Icewarden and Headmaster included.
+  - **Applied Saturday updates:** the latest updates with when, who applied them and what they changed.
+    **Void this update** (website only, on the latest one that isn't voided) puts every character it changed
+    back on the rank it had, clears their promotion and drop marks so the update can be **run again** (upload
+    or "preview without a new CSV", then Apply), fixes their Discord roles and deletes the promotion post in the
+    welcome channel (the officer-channel summary stays). A character whose rank changed since (set by hand or
+    by a later update) is left alone and named in the result. Voided updates stay in the list, and the
+    promotion post can only be deleted for updates applied after this was added. Both actions go to the audit log.
 
 **Setup**
 1. Discord developer portal → your application → **OAuth2**: copy the **Client ID** and **Client Secret**
@@ -624,6 +635,14 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-12 (set ranks and void a Saturday update on the web page)
+- WoW: Forever guild pages on the [officer web page](#officer-web-page): a **Set rank** dropdown on every
+  roster row, and an **Applied Saturday updates** list with **Void this update** for the latest update. Voiding
+  restores the old ranks, clears the promotion marks so the update can be rerun, fixes Discord roles and deletes
+  the promotion post. Website only: no new command.
+- Database: schema v23 adds `ladder_runs` (one row per applied update, with the promotion post's message ids);
+  earlier updates are filled in from the rank history. Rebuild the container; no new `.env` values.
 
 ### 2026-12-11 (web page redesign and Audit log)
 - The header has **Guilds** and **Settings** links (Settings goes straight to your server's settings, or lists the servers you manage).

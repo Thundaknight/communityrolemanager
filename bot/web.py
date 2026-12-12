@@ -37,12 +37,12 @@ from .cogs.guilds import (
     CHANNEL_COLUMNS, ROLE_COLUMNS, apply_channel_changes, apply_role_changes, check_role_changes, post_panel,
     post_problem,
 )
-from .cogs.ladder import LadderData, owner_of, preview
+from .cogs.ladder import LadderData, owner_of, preview, sync_ladder_roles
 from .checkers import normalize_name
 from .common import BotError, audit, guild_display, is_admin
 from .events import event_zone
 from .guildos import MAX_BYTES, ImportError_, parse_roster
-from .ladder import rank_name, week_start
+from .ladder import RANK_NAMES, rank_name, week_start
 from .level60 import entry_key
 from .cogs.weather import (
     HIDDEN_NAME, hidden_reason, is_category, is_forum, is_hidden, is_thread, is_voice, lookup, parse_ids,
@@ -211,6 +211,7 @@ code{background:#16224a;padding:1px 6px;border-radius:6px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
 a.card{display:block;background:#111c36;border:1px solid #223357;border-radius:18px;padding:22px;color:#e7f0ff;text-decoration:none}
 a.card:hover{border-color:#7ff2d2;color:#e7f0ff} a.card strong{display:block;font:600 22px 'Sora',system-ui,sans-serif;margin:14px 0 4px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;align-items:center} select.rank{min-width:0;min-height:40px;padding:0 10px}
 .pager{display:flex;gap:12px;align-items:center;margin:0 0 28px}
 .filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:0 0 16px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -312,6 +313,8 @@ class WebApp:
             web.post("/logout", self.logout),
             web.get("/guild/{gid}", self.guild_page),
             web.post("/guild/{gid}/inactive", self.toggle_inactive),
+            web.post("/guild/{gid}/rank", self.set_rank),
+            web.post("/guild/{gid}/void", self.void_run),
             web.post("/guild/{gid}/upload", self.upload),
             web.post("/guild/{gid}/apply", self.apply),
             web.get("/settings", self.settings_index),
@@ -519,6 +522,7 @@ class WebApp:
             '<button class="plain">Preview without a new CSV (reuse the last import)</button></form>'
             f'<p class="muted">Current promotion week started {e(week)}.</p></div>'
         ]
+        parts.append(await self._runs_section(row, server, csrf))
         if not row["ingame_link"]:
             parts.append('<p class="muted">Not linked to the in-game guild yet (<code>/guild link</code>).</p>')
             parts.append(self.players_table(server, members, alts))
@@ -540,9 +544,15 @@ class WebApp:
             owner = owner_of(data.owners, entry)
             rank = data.rank_of(entry)
             label, cls = ("Mark active", "plain") if since else ("Mark inactive", "warn")
-            button = (f'<form class="inline" method="post" action="/guild/{row["id"]}/inactive">'
+            options = "".join(f'<option value="{n}"{" selected" if n == rank else ""}>{e(name)}</option>'
+                              for n, name in RANK_NAMES.items())
+            button = (f'<div class="actions"><form class="inline" method="post" action="/guild/{row["id"]}/rank">'
                       f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="key" value="{e(key)}">'
-                      f'<button class="{cls}">{label}</button></form>')
+                      f'<select name="rank" class="rank" aria-label="Rank for {e(entry.name)}">{options}</select> '
+                      '<button class="plain">Set rank</button></form>'
+                      f'<form class="inline" method="post" action="/guild/{row["id"]}/inactive">'
+                      f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="key" value="{e(key)}">'
+                      f'<button class="{cls}">{label}</button></form></div>')
             status = f"Inactive since {since[:10]}" if since else "Active"
             rows.append(self._character_row(server, entry.name, owner, main_of, entry.level, rank, status, button,
                                             "inactive" if since else ""))
@@ -563,6 +573,42 @@ class WebApp:
                                ("Rank", "num"), ("Status", "text"), ("", None)], rows, "No characters.")
         )
         return "".join(parts)
+
+    async def _runs_section(self, row, server, csrf: str) -> str:
+        runs = await self.bot.db.list_ladder_runs(row["id"])
+        if not runs:
+            return ""
+        latest_open = next((r["at"] for r in runs if not r["voided_at"]), None)
+        zone, rows = event_zone(), []
+        for r in runs:
+            def when(text):
+                try:
+                    return datetime.datetime.fromisoformat(text).astimezone(zone).strftime("%Y-%m-%d %H:%M")
+                except (TypeError, ValueError):
+                    return text or ""
+            by = server.get_member(r["by_user"]) if r["by_user"] else None
+            counts = ", ".join(x for x in (f'{r["promotions"]} promotion(s)' if r["promotions"] else "",
+                                           f'{r["drops"]} drop(s)' if r["drops"] else "",
+                                           f'{r["resets"]} reset(s)' if r["resets"] else "") if x) or "no changes"
+            if r["voided_at"]:
+                voider = server.get_member(r["voided_by"]) if r["voided_by"] else None
+                status = f'<span class="tag off">Voided {e(when(r["voided_at"]))}{(" by " + e(voider.display_name)) if voider else ""}</span>'
+            else:
+                status = '<span class="tag">Applied</span>'
+            button = ""
+            if r["at"] == latest_open:
+                button = (f'<form class="inline" method="post" action="/guild/{row["id"]}/void" '
+                          'onsubmit="return confirm(\'Void this Saturday update? Every rank it changed goes back and the '
+                          'promotion post is deleted.\')">'
+                          f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="at" value="{e(r["at"])}">'
+                          '<button class="warn">Void this update</button></form>')
+            rows.append(f'<tr><td>{e(when(r["at"]))}</td><td>{member_label(by) if by else "<span class=muted>unknown</span>"}</td>'
+                        f'<td>{e(counts)}</td><td>{status}</td><td style="text-align:right">{button}</td></tr>')
+        return ('<h2>Applied Saturday updates</h2><p class="sub">Voiding the latest one puts every character it changed back on '
+                "their old rank (their Discord roles follow), deletes its promotion post and lets the update be run again. "
+                "A character whose rank changed since is left alone. Times are Pacific.</p>"
+                '<table><thead><tr><th>When</th><th>Applied by</th><th>Changes</th><th>Status</th><th></th></tr></thead><tbody>'
+                + "".join(rows) + "</tbody></table>")
 
     def _character_row(self, server, name, owner, main_of, level, rank, status, button, css):
         if owner is None:
@@ -611,6 +657,85 @@ class WebApp:
                     f"{guild_display(row)}, from the web page")
         msg = f"{entry.name} is marked inactive." if on else f"{entry.name} is active again."
         raise web.HTTPFound(f"/guild/{row['id']}?" + urlencode({"msg": msg}))
+
+    async def set_rank(self, request: web.Request) -> web.StreamResponse:
+        """Set a character's rank by hand: the website's `/ladder set rank`. Not counted as that week's promotion."""
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        row, server, member = await self.require_guild(request, session)
+        form = await self._form(request, session)
+        if row["checker"] != "wowforever":
+            raise web.HTTPBadRequest(text="Only WoW: Forever guilds have the rank ladder.")
+        back = f"/guild/{row['id']}?"
+        try:
+            rank = int(form.get("rank", ""))
+        except ValueError:
+            rank = 0
+        if rank not in RANK_NAMES:
+            raise web.HTTPBadRequest(text="Unknown rank.")
+        try:
+            data = await LadderData.load(self.bot, row)
+        except BotError as exc:
+            raise web.HTTPFound(back + urlencode({"msg": str(exc)}))
+        key = str(form.get("key", ""))
+        entry = next((x for x in data.roster.entries if entry_key(x) == key), None)
+        if entry is None:
+            raise web.HTTPFound(back + urlencode({"msg": "That character isn't on the in-game roster any more."}))
+        old = data.rank_of(entry)
+        if rank == old:
+            raise web.HTTPFound(back + urlencode({"msg": f"{entry.name} is already {rank_name(rank)}."}))
+        async with self.ladder.lock:
+            await self.bot.db.set_ladder_rank(row["id"], key, entry.name, rank, "set", member.id)
+            data.ladder = await self.bot.db.ladder_rows(row["id"])
+            warnings = await sync_ladder_roles(self.bot, server, row, data)
+        await audit(self.bot, server, member, "Ladder rank set", entry.name,
+                    f"rank {rank_name(old)} → {rank_name(rank)}{VIA}")
+        msg = f"{entry.name}: {rank_name(old)} → {rank_name(rank)}."
+        if warnings:
+            msg += "\n" + "\n".join(plain(w, server) for w in warnings[:5])
+        raise web.HTTPFound(back + urlencode({"msg": msg}))
+
+    async def void_run(self, request: web.Request) -> web.StreamResponse:
+        """Void the latest applied Saturday update so it can be run again. Website only: there is no command for it."""
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        row, server, member = await self.require_guild(request, session)
+        form = await self._form(request, session)
+        if row["checker"] != "wowforever":
+            raise web.HTTPBadRequest(text="Only WoW: Forever guilds have the rank ladder.")
+        back = f"/guild/{row['id']}?"
+        async with self.ladder.lock:      # not while an update is being applied
+            try:
+                result = await self.bot.db.void_ladder_run(row["id"], str(form.get("at", "")), member.id)
+            except ValueError as exc:
+                raise web.HTTPFound(back + urlencode({"msg": str(exc)}))
+            notes = []
+            try:
+                data = await LadderData.load(self.bot, row)
+                notes += [plain(w, server) for w in (await sync_ladder_roles(self.bot, server, row, data))[:5]]
+            except BotError as exc:
+                notes.append(f"Discord roles weren't updated: {exc}")
+        channel = server.get_channel(result["channel_id"]) if result["channel_id"] else None
+        deleted = 0
+        for message_id in result["message_ids"]:
+            try:
+                await channel.get_partial_message(message_id).delete()
+                deleted += 1
+            except (AttributeError, discord.HTTPException):
+                pass
+        if result["message_ids"] and deleted < len(result["message_ids"]):
+            notes.append("The promotion post couldn't be deleted; delete it in Discord by hand.")
+        details = f"{len(result['reverted'])} rank(s) put back" + (
+            f", {len(result['skipped'])} left alone" if result["skipped"] else "") + (
+            f", promotion post deleted" if deleted else "") + VIA
+        await audit(self.bot, server, member, "Ladder update voided", guild_display(row), details)
+        msg = f"Voided: {len(result['reverted'])} rank(s) put back"
+        if result["skipped"]:
+            msg += f"; left alone because their rank changed since: {', '.join(result['skipped'][:10])}"
+        msg += ". Run the Saturday update again to redo it." + ("".join("\n" + n for n in notes))
+        raise web.HTTPFound(back + urlencode({"msg": msg}))
 
     async def upload(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
