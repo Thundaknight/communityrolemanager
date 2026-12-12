@@ -656,6 +656,8 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
 - If the automatic run fails, the officer channel is told at once; it retries once 15 minutes later and reports again if that
   fails too (then use `/ladder run`).
 - Held CSVs are stored in the database (table `ladder_pending`, schema v25, migrates on start) so they survive a restart.
+- Web page tidy-up: the Saturday update panel is laid out in rows, with a **?** tooltip beside Run promotions now, Skip all
+  promotions and the CSV upload instead of paragraphs of text; in the roster, **Set rank** sits right of the rank dropdown.
 - New commands: `/ladder run`, `/ladder cancel` (re-sync commands happens on start). Setup: rebuild only
   (`docker compose -p frostgate up -d --build`), no new `.env` values.
 

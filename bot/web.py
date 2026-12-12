@@ -211,7 +211,16 @@ code{background:#16224a;padding:1px 6px;border-radius:6px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
 a.card{display:block;background:#111c36;border:1px solid #223357;border-radius:18px;padding:22px;color:#e7f0ff;text-decoration:none}
 a.card:hover{border-color:#7ff2d2;color:#e7f0ff} a.card strong{display:block;font:600 22px 'Sora',system-ui,sans-serif;margin:14px 0 4px}
-.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;align-items:center} select.rank{min-width:0;min-height:40px;padding:0 10px}
+.actions{display:flex;flex-wrap:wrap;gap:8px 12px;justify-content:flex-end;align-items:center}
+.actions form{display:flex;gap:8px;align-items:center;margin:0} select.rank{min-width:0;min-height:40px;padding:0 10px}
+.panel-rows{display:grid;gap:14px} .panel-row{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}
+.panel-row form{display:flex;gap:10px;align-items:center;margin:0} .panel-row p{margin:0}
+.panel-row+.panel-row{border-top:1px solid #1f5a52;padding-top:14px}
+.help{position:relative;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;border:1px solid #2c4170;background:#16233f;color:#9fb2d6;font:600 13px 'Hanken Grotesk',sans-serif;cursor:help;flex:none}
+.help:hover,.help:focus{color:#fff;border-color:#7ff2d2;outline:none}
+.help::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:max-content;max-width:280px;padding:10px 12px;border-radius:10px;background:#0a1224;border:1px solid #2c4170;color:#e7f0ff;font:400 13px/1.4 'Hanken Grotesk',sans-serif;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.45);opacity:0;visibility:hidden;transition:opacity .12s;z-index:20;pointer-events:none}
+.help:hover::after,.help:focus::after{opacity:1;visibility:visible}
+.pair{display:inline-flex;align-items:center;gap:8px}
 .pager{display:flex;gap:12px;align-items:center;margin:0 0 28px}
 .filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:0 0 16px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -513,19 +522,20 @@ class WebApp:
         csrf = csrf_token(self.config.secret, session)
         week = week_start(datetime.datetime.now(datetime.timezone.utc)).date().isoformat()
         parts = [
-            '<h2>Saturday update</h2><div class="box">'
-            "<p>Upload the GuildOS CSV. Before Saturday 12:00 PM Pacific it is held and the update runs by itself at "
-            "noon; after noon it runs as soon as the file is read. If no CSV comes in, start it by hand below.</p>"
+            '<h2>Saturday update</h2><div class="box panel-rows">'
             + await self._pending_box(row, csrf) +
+            '<div class="panel-row">'
             f'<form method="post" enctype="multipart/form-data" action="/guild/{row["id"]}/upload">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
             '<input type="file" name="roster" accept=".csv,text/csv" required> '
             "<button>Upload GuildOS Roster CSV</button></form>"
-            f'<form method="post" action="/guild/{row["id"]}/upload" style="margin-top:8px">'
+            + self._help("Before Saturday 12:00 PM Pacific the file is held and the update runs by itself at noon. "
+                         "After noon it runs as soon as the file is read.") +
+            f'<form method="post" action="/guild/{row["id"]}/upload">'
             f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="reuse" value="1">'
-            '<button class="plain">Preview without a new CSV (reuse the last import)</button></form>'
-            f'<p class="muted">Current promotion week started {e(week)}.</p>'
-            + self._skip_box(row, csrf) + '</div>'
+            '<button class="plain">Preview with the last import</button></form></div>'
+            + self._skip_box(row, csrf) +
+            f'<p class="muted" style="margin:0">Current promotion week started {e(week)}.</p></div>'
         ]
         parts.append(await self._runs_section(row, server, csrf))
         if not row["ingame_link"]:
@@ -663,26 +673,29 @@ class WebApp:
         msg = f"{entry.name} is marked inactive." if on else f"{entry.name} is active again."
         raise web.HTTPFound(f"/guild/{row['id']}?" + urlencode({"msg": msg}))
 
+    @staticmethod
+    def _help(tip: str) -> str:
+        return f'<span class="help" tabindex="0" role="note" aria-label="{e(tip)}" data-tip="{e(tip)}">?</span>'
+
     async def _pending_box(self, row, csrf: str) -> str:
         pending = await self.bot.db.get_pending(row["id"])
-        cancel = ""
-        if pending is None:
-            text = '<p class="muted">No CSV is waiting. "Run promotions now" uses the last import.</p>'
-        else:
-            when = datetime.datetime.fromisoformat(pending["run_at"]).astimezone(event_zone()).strftime("%A %Y-%m-%d %H:%M")
+        status = cancel = ""
+        if pending is not None:
+            when = datetime.datetime.fromisoformat(pending["run_at"]).astimezone(event_zone()).strftime("%a %b %d, %I:%M %p")
             if pending["attempts"] >= 2:
-                text = ('<p><span class="tag warn">Failed</span> The automatic run failed twice. Check the officer channel, '
-                        "then run it by hand.</p>")
+                status = '<span class="tag warn">Failed twice</span><span class="muted">Check the officer channel, then run it by hand.</span>'
             elif pending["attempts"] == 1:
-                text = '<p><span class="tag warn">Retrying</span> The first automatic run failed; one more try is due shortly.</p>'
+                status = '<span class="tag warn">Retrying</span><span class="muted">The first automatic run failed.</span>'
             else:
-                text = f'<p><span class="tag">Scheduled</span> A CSV is held and runs automatically {e(when)} Pacific.</p>'
-            cancel = (f'<form class="inline" method="post" action="/guild/{row["id"]}/cancelrun" style="display:inline">'
-                      f'<input type="hidden" name="csrf" value="{csrf}"><button class="plain">Cancel held CSV</button></form> ')
-        run = (f'<form class="inline" method="post" action="/guild/{row["id"]}/run" style="display:inline" '
-               'onsubmit="return confirm(\'Run promotions now?\')">'
-               f'<input type="hidden" name="csrf" value="{csrf}"><button>Run promotions now</button></form>')
-        return f'<div class="actions">{text}{cancel}{run}</div>'
+                status = f'<span class="tag">Scheduled</span><span class="muted">CSV held, runs {e(when)} Pacific.</span>'
+            cancel = (f'<form method="post" action="/guild/{row["id"]}/cancelrun">'
+                      f'<input type="hidden" name="csrf" value="{csrf}"><button class="plain">Cancel held CSV</button></form>')
+        run = (f'<form method="post" action="/guild/{row["id"]}/run" onsubmit="return confirm(\'Run promotions now?\')">'
+               f'<input type="hidden" name="csrf" value="{csrf}"><button>Run promotions now</button></form>'
+               + self._help("Starts this week's promotions immediately, using the held CSV if there is one, "
+                            "otherwise the last import."))
+        status_html = f'<div class="panel-row">{status}{cancel}</div>' if status else ""
+        return f'{status_html}<div class="panel-row">{run}</div>'
 
     async def run_promotions(self, request: web.Request) -> web.StreamResponse:
         """Start this week's promotions by hand (the held CSV, else the last import). Same as /ladder run."""
@@ -715,15 +728,16 @@ class WebApp:
     def _skip_box(self, row, csrf: str) -> str:
         now = datetime.datetime.now(datetime.timezone.utc)
         skipped = in_week(row["promotions_skipped_at"], now)
-        ends = (week_start(now) + datetime.timedelta(days=7)).astimezone(event_zone()).strftime("%A %Y-%m-%d %H:%M")
-        text = (f'<p><span class="tag warn">Promotions skipped</span> No one is promoted or dropped this week (until {e(ends)} Pacific). '
-                "A preview already made applies without its promotions and drops.</p>"
-                if skipped else
-                '<p class="muted">Promotions run normally this week. Skipping lasts until the promotion week ends.</p>')
+        ends = (week_start(now) + datetime.timedelta(days=7)).astimezone(event_zone()).strftime("%a %b %d, %I:%M %p")
+        status = (f'<span class="tag warn">Promotions skipped</span><span class="muted">until {e(ends)} Pacific</span>'
+                  if skipped else "")
         label = "Allow promotions again" if skipped else "Skip all promotions this week"
-        return (f'<form method="post" action="/guild/{row["id"]}/skip" style="margin-top:12px">{text}'
+        tip = ("No one is promoted or dropped for inactivity until the promotion week ends. A preview already made "
+               "applies without its promotions and drops." if not skipped else
+               "Lifts the skip, so promotions and inactivity drops run normally again this week.")
+        return (f'<div class="panel-row">{status}<form method="post" action="/guild/{row["id"]}/skip">'
                 f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="skip" value="{0 if skipped else 1}">'
-                f'<button class="{"plain" if skipped else "warn"}">{label}</button></form>')
+                f'<button class="{"plain" if skipped else "warn"}">{label}</button></form>{self._help(tip)}</div>')
 
     async def skip_promotions(self, request: web.Request) -> web.StreamResponse:
         """Skip every promotion in the guild for the current promotion week, or lift that. Website only."""
