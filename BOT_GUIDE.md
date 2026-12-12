@@ -626,6 +626,7 @@ Newest first. **Add an entry here for every change to the bot**: the date, what 
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
 
 ### 2026-12-11 (web page redesign and Audit log)
+- The header has **Guilds** and **Settings** links (Settings goes straight to your server's settings, or lists the servers you manage).
 - The [officer web page](#officer-web-page) has a new look ("Polar Night": deep navy, faint aurora, mint for
   actions and positive states, violet for inactive, rose for removing). Guilds are cards, roster status is a
   coloured tag. Headings and text use the Sora and Hanken Grotesk fonts from Google Fonts (the page falls back

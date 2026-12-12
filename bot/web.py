@@ -166,6 +166,9 @@ background:radial-gradient(460px 200px at 18% 30%,rgba(110,240,200,.42),rgba(110
 body::after{content:"";position:absolute;left:0;right:0;top:200px;height:240px;pointer-events:none;background:linear-gradient(rgba(10,18,36,0),#0a1224)}
 header,main{position:relative;z-index:1;max-width:1120px;margin:0 auto}
 header{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;padding:26px 32px}
+header nav{display:flex;gap:8px}
+header nav a{min-height:44px;padding:0 12px;display:flex;align-items:center;color:#9fb2d6;text-decoration:none;font-weight:500;box-shadow:inset 0 -2px transparent}
+header nav a:hover{color:#fff} header nav a.on{color:#fff;box-shadow:inset 0 -2px #7ff2d2}
 header>a{font:600 22px 'Sora',system-ui,sans-serif;letter-spacing:.02em;color:#e7f0ff;text-decoration:none}
 main{padding:12px 32px 72px}
 a{color:#7ff2d2} a:hover{color:#fff}
@@ -262,9 +265,13 @@ def table(table_id: str, headers: list[tuple[str, Optional[str]]], rows: list[tu
             f'<table class="sortable" id="{table_id}"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>')
 
 
-def page(title: str, body: str, session: Optional[dict] = None, secret: str = "") -> web.Response:
+def page(title: str, body: str, session: Optional[dict] = None, secret: str = "", active: str = "") -> web.Response:
     top = '<a href="/">Frostgate</a>'
     if session:
+        on = ' class="on" aria-current="page"'
+        links = "".join(f'<a href="{href}"{on if key == active else ""}>{label}</a>'
+                        for key, href, label in (("guilds", "/", "Guilds"), ("settings", "/settings", "Settings")))
+        top += f"<nav>{links}</nav>"
         top += (f'<span>{e(session.get("name", ""))} <form class="inline" method="post" action="/logout">'
                 f'<input type="hidden" name="csrf" value="{csrf_token(secret, session)}">'
                 '<button class="plain">Log out</button></form></span>')
@@ -307,6 +314,7 @@ class WebApp:
             web.post("/guild/{gid}/inactive", self.toggle_inactive),
             web.post("/guild/{gid}/upload", self.upload),
             web.post("/guild/{gid}/apply", self.apply),
+            web.get("/settings", self.settings_index),
             web.get("/settings/{sid}", self.settings_page),
             web.post("/settings/{sid}/server", self.save_server),
             web.post("/settings/{sid}/weather", self.save_weather),
@@ -348,8 +356,8 @@ class WebApp:
             raise web.HTTPForbidden(text="This form has expired. Go back, reload the page and try again.")
         return form
 
-    def _page(self, title, body, session):
-        return page(title, body, session, self.config.secret)
+    def _page(self, title, body, session, active=""):
+        return page(title, body, session, self.config.secret, active)
 
     async def require_guild(self, request: web.Request, session: dict):
         """(guild row, Discord server, the user's member object) for /guild/{gid}, if they may see it."""
@@ -457,7 +465,7 @@ class WebApp:
                              f'{e(r["game_name"])}</span><strong>{e(r["name"])}</strong>'
                              f'<span class="muted">{count} registered players</span></a>')
             parts.append('<div class="cards">' + "".join(items) + "</div>")
-        return self._page("Guilds", "".join(parts), session)
+        return self._page("Guilds", "".join(parts), session, "guilds")
 
     async def guild_page(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
@@ -475,7 +483,7 @@ class WebApp:
             parts.append(await self.wow_section(row, server, session, members, alts))
         else:
             parts.append(self.players_table(server, members, alts))
-        return self._page(row["name"], "".join(parts), session)
+        return self._page(row["name"], "".join(parts), session, "guilds")
 
     def players_table(self, server, members, alts) -> str:
         by_user: dict[int, list[str]] = {}
@@ -673,6 +681,22 @@ class WebApp:
         query = {"tab": tab, **{k: str(v) for k, v in extra.items()}, "msg": msg[:1500]}
         return web.HTTPFound(f"/settings/{server.id}?" + urlencode(query))
 
+    async def settings_index(self, request: web.Request) -> web.StreamResponse:
+        """The header's Settings link: straight to the server's settings, or a list when the person manages several."""
+        session = self.session(request)
+        if session is None:
+            return self._login_page()
+        servers = await allowed_servers(self.bot, session["uid"])
+        if not servers:
+            return self._page("No access", "<h1>No access</h1><p>This page is for bot admins and server "
+                                           "administrators.</p>", session)
+        if len(servers) == 1:
+            raise web.HTTPFound(f"/settings/{servers[0][0].id}")
+        items = "".join(f'<a class="card" href="/settings/{server.id}"><strong>{e(getattr(server, "name", str(server.id)))}</strong>'
+                        '<span class="muted">Settings and audit log</span></a>' for server, _ in servers)
+        return self._page("Settings", f'<h1>Settings</h1><p class="sub">Pick a server.</p><div class="cards">{items}</div>',
+                          session, "settings")
+
     async def settings_page(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
         if session is None:
@@ -714,7 +738,7 @@ class WebApp:
             parts.append(await self._audit_tab(server, request))
         else:
             parts.append(await self._guilds_tab(server, csrf, request.query.get("guild", ""), show_hidden))
-        response = self._page("Settings", "".join(parts), session)
+        response = self._page("Settings", "".join(parts), session, "settings")
         if "hidden" in request.query:
             self._cookie(response, HIDDEN_COOKIE, "1" if show_hidden else "0", SESSION_SECONDS)
         return response

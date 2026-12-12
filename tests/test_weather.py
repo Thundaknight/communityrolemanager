@@ -507,6 +507,7 @@ def test_settings_page_access_and_tabs(monkeypatch):
         assert f'/settings/{SERVER}">Server settings' in await (await client.get("/")).text()
         text = await (await client.get(f"/settings/{SERVER}")).text()
         assert 'class="tabs"' in text and "Audit log channel" in text and "Weather Report" in text
+        assert 'href="/settings" class="on"' in text                                  # header nav marks Settings
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "Activity thresholds" in text and "25, 100, 300, 750" in text and "GEMINI_API_KEY" in text
         text = await (await client.get(f"/settings/{SERVER}?tab=guilds")).text()

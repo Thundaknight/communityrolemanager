@@ -221,3 +221,17 @@ def test_audit_log_tab(bnet):
         assert (await client.get(f"/settings/{SERVER}?tab=audit&page=x")).status == 200
         await client.close()
     run(go())
+
+
+def test_header_nav_and_settings_link(bnet):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        app, client = await client_for(env, cog, user=env.admin.id)
+        assert "<nav>" not in await (await client.get("/")).text()                       # logged out: no nav
+        await log_in(client)
+        text = await (await client.get("/")).text()
+        assert '<nav><a href="/" class="on" aria-current="page">Guilds</a><a href="/settings">Settings</a></nav>' in text
+        r = await client.get("/settings", allow_redirects=False)                         # one server: straight there
+        assert r.status == 302 and r.headers["Location"] == f"/settings/{SERVER}"
+        await client.close()
+    run(go())
