@@ -211,6 +211,12 @@ def in_week(text: Optional[str], now: datetime.datetime) -> bool:
     return value is not None and value >= week_start(now)
 
 
+def promotion_skip(char_skip: Optional[str], guild_skip: Optional[str], now: datetime.datetime) -> Optional[str]:
+    """The skip time that decides this week's promotion: the guild-wide one while it is in this week, else the
+    character's own."""
+    return guild_skip if in_week(guild_skip, now) else char_skip
+
+
 def tenure_start(snapshot_entry: Optional[dict]) -> Optional[datetime.date]:
     """The day this character's time in the guild counts from, or None if it isn't in the snapshot.
     Characters already there when tracking began count from TENURE_START."""

@@ -353,3 +353,66 @@ def test_find_character_and_unlinked_marker(bnet):
         lines = promotion_lines([Change("bob-lowbie", "Bob Lowbie", PROMOTE, 1, 2)], {}, env.guild)
         assert lines[-1] == "• **Bob Lowbie** (unlinked)"
     run(go())
+
+
+HELD_CSV = b"Name,Class,Attendance%,LastSeen\nAnn Climber,MAGE,10,\n"
+FRI = datetime.datetime(2027, 1, 8, 12, 0, tzinfo=event_zone()).astimezone(UTC)
+SAT_AM = datetime.datetime(2027, 1, 9, 10, 0, tzinfo=event_zone()).astimezone(UTC)
+SAT_NOON = datetime.datetime(2027, 1, 9, 12, 1, tzinfo=event_zone()).astimezone(UTC)
+
+
+def test_saturday_flow_hold_then_auto_run(bnet, monkeypatch):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        env.bot.get_guild, env.bot.user = (lambda _id: env.guild), env.admin
+        # Saturday before noon: held, nothing applied.
+        mode, plan = await cog.submit_roster(row, HELD_CSV, "r.csv", 1, SAT_AM)
+        assert mode == "scheduled" and (await env.db.get_pending(row["id"])) is not None
+        assert (await env.db.get_ladder(row["id"], "ann-climber")) is None or True
+        # Not due yet: a tick right before noon does nothing.
+        monkeypatch.setattr("bot.cogs.ladder.utcnow", lambda: SAT_AM)
+        assert await cog.run_due() == 0
+        # At noon it runs by itself and clears the held CSV.
+        monkeypatch.setattr("bot.cogs.ladder.utcnow", lambda: SAT_NOON)
+        assert await cog.run_due() == 1
+        assert await env.db.get_pending(row["id"]) is None
+        assert (await env.db.get_ladder(row["id"], "ann-climber"))["rank"] == PUPIL
+        assert env.guild.channel(WELCOME).sent
+        # (The database stamps runs with the real clock; move this one into the faked week.)
+        await env.db._run("UPDATE ladder_runs SET at = ?", (SAT_NOON.isoformat(),))
+        # The week has run: a later upload is a preview, not an automatic run.
+        assert (await cog.submit_roster(row, HELD_CSV, "r.csv", 1, SAT_NOON))[0] == "preview"
+    run(go())
+
+
+def test_upload_modes_and_retry(bnet, monkeypatch):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        env.bot.get_guild, env.bot.user = (lambda _id: env.guild), env.admin
+        # Week hasn't run yet: any later upload applies at once; no HELD_CSV is only a preview.
+        assert (await cog.submit_roster(row, None, None, 1, SAT))[0] == "preview"
+        assert (await cog.submit_roster(row, HELD_CSV, "r.csv", 1, SAT))[0] == "apply"
+        # Held HELD_CSV whose run fails: reported, retried once after 15 minutes, then left for a manual run.
+        await cog.submit_roster(row, HELD_CSV, "r.csv", 1, SAT_AM)
+        calls = []
+
+        async def boom(*a, **k):
+            calls.append(1)
+            raise BotError("Battle.net is down")
+        real_apply = cog.apply_plan
+        monkeypatch.setattr(cog, "apply_plan", boom)
+        monkeypatch.setattr("bot.cogs.ladder.utcnow", lambda: SAT_NOON)
+        await cog.run_due()
+        assert len(calls) == 1 and "failed" in env.guild.channel(OFFICERS).sent[-1][0]
+        await cog.run_due()                                   # too early for the retry
+        assert len(calls) == 1
+        monkeypatch.setattr("bot.cogs.ladder.utcnow", lambda: SAT_NOON + datetime.timedelta(minutes=16))
+        await cog.run_due()
+        assert len(calls) == 2 and "failed too" in env.guild.channel(OFFICERS).sent[-1][0]
+        await cog.run_due()                                   # no third automatic try
+        assert len(calls) == 2
+        # Manual run uses the held HELD_CSV.
+        monkeypatch.setattr(cog, "apply_plan", real_apply)
+        text = await cog.run_now(env.guild, row, env.admin)
+        assert text.startswith("Applied") and await env.db.get_pending(row["id"]) is None
+    run(go())

@@ -417,9 +417,11 @@ official rank list. Commands: see [`COMMANDS.md`](COMMANDS.md#rank-ladder-ladder
 - **Setup:** an admin creates a role for ranks 2-10 and links each with `/ladder roles` (the bot's role must
   be above them). The guild needs an in-game link, a welcome channel, an officer channel and the daily
   check on (it tracks time in the guild).
-- **Saturday update:** after 12:00 PM Pacific, an officer exports the **Roster** CSV from GuildOS and runs
-  `/ladder update` with it. The preview lists promotions, silent inactive drops, rejoin resets and who
-  qualifies but is held. **Apply** saves it all; **Cancel** (or ignoring it for 15 minutes) changes nothing.
+- **Saturday update:** an officer exports the **Roster** CSV from GuildOS and runs `/ladder update` with it (or
+  uploads it on the web page). Before 12:00 PM Pacific on Saturday it is held and runs by itself at noon; later, if the
+  week hasn't been applied yet, it runs at once. The preview lists promotions, silent inactive drops, rejoin resets and
+  who qualifies but is held; with no CSV, or when the week already ran, **Apply** saves it and **Cancel** (or ignoring it
+  for 15 minutes) changes nothing. No CSV by noon: start it with `/ladder run` or **Run promotions now** on the web page.
 - **One rank per week:** the promotion week runs Saturday 12:00 PM to Saturday 11:59 AM Pacific
   (`EVENT_TIMEZONE`). A character moves up at most one rank per week, even if it qualifies for more, and
   everyone starts at Frostling. Running the update twice in a week won't promote anyone twice.
@@ -527,9 +529,11 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
 - **Guilds:** every guild of each server you can manage, with each registered player's Discord name,
   in-game name and alts. Every table has a search box and sorts by any column when its header is clicked.
 - **WoW: Forever guilds** also show:
-  - **Saturday update:** **Upload GuildOS Roster CSV and preview**, or **Preview without a new CSV** (reuses
-    the last import's attendance and last seen), for the same preview as `/ladder update`; **Apply** does
-    exactly what the command does (promotion post, officer summary, roles). A preview expires after 15 minutes.
+  - **Saturday update:** **Upload GuildOS Roster CSV** (held until Saturday noon Pacific, or run at once when the
+    week hasn't been applied; same rules as `/ladder update`), **Preview without a new CSV** (reuses the last import,
+    with **Apply**), a status line for a held CSV with **Cancel held CSV**, and **Run promotions now** (held CSV, else
+    the last import). Applying does exactly what the command does (promotion post, officer summary, roles). A preview
+    expires after 15 minutes.
   - **Roster:** one table merging the Battle.net roster with the bot's registrations: character, main or
     "alt of <main>" (or "unlinked"), Discord name, level, rank, status, a rank dropdown with **Set rank** and a **Mark inactive / Mark active**
     button. Registered characters Battle.net doesn't list (under level 10, not logged out yet, or gone from
@@ -541,6 +545,10 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   - **Set rank:** pick a rank in a character's dropdown and press **Set rank** (same as `/ladder set rank`:
     the rank is saved at once and Discord roles follow, it is not counted as that week's promotion, and the next
     Saturday update works from the new rank). Any rank can be set, Icewarden and Headmaster included.
+  - **Skip all promotions this week:** a button in the Saturday update box (and **Allow promotions again**). While
+    on, the Saturday update makes no promotions and no inactivity drops for the guild until the promotion week ends
+    (Saturday 12:00 PM Pacific); the preview says so. A preview made before the skip applies without its
+    promotions and drops (rejoin resets still apply). Website only; `/ladder update` respects it. Logged in the audit log.
   - **Applied Saturday updates:** the latest updates with when, who applied them and what they changed.
     **Void this update** (website only, on the latest one that isn't voided) puts every character it changed
     back on the rank it had, clears their promotion and drop marks so the update can be **run again** (upload
@@ -635,6 +643,26 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-12 (automatic Saturday promotions)
+- The Saturday update now runs by itself. A GuildOS CSV uploaded (website or `/ladder update roster:`) on **Saturday before
+  12:00 PM Pacific** is held and the update runs at noon (the plan is rebuilt then); **after noon**, if this promotion week
+  hasn't been applied yet, the update runs as soon as the file is read (no Apply step). If the week was already applied (and not
+  voided), or there is no CSV, you still get the preview with **Apply**.
+  Note: this applies Sunday to Friday too whenever the week hasn't run, so a missed Saturday isn't a dead end.
+- No CSV by noon: nothing happens until a CSV is uploaded or someone starts it by hand: **Run promotions now** on the guild
+  page, or the new `/ladder run [guild]` (uses the held CSV, else the last import). **Cancel held CSV** on the page or the new
+  `/ladder cancel [guild]` removes a held file. The guild page shows whether a CSV is waiting. The skip-week button still wins.
+- If the automatic run fails, the officer channel is told at once; it retries once 15 minutes later and reports again if that
+  fails too (then use `/ladder run`).
+- Held CSVs are stored in the database (table `ladder_pending`, schema v25, migrates on start) so they survive a restart.
+- New commands: `/ladder run`, `/ladder cancel` (re-sync commands happens on start). Setup: rebuild only
+  (`docker compose -p frostgate up -d --build`), no new `.env` values.
+
+### 2026-12-12 (skip all promotions and drops for a week, web page)
+- WoW: Forever guild pages: **Skip all promotions this week** / **Allow promotions again** (website only, no command).
+  Lasts for the current promotion week; inactivity drops are skipped too. Database schema v24 (`guilds.promotions_skipped_at`);
+  rebuild the container, no new `.env` values.
 
 ### 2026-12-12 (set ranks and void a Saturday update on the web page)
 - WoW: Forever guild pages on the [officer web page](#officer-web-page): a **Set rank** dropdown on every

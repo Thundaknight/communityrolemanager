@@ -22,7 +22,7 @@ from typing import Optional
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from ..checkers import CheckError, Roster, RosterEntry, get_checker, get_roster, normalize_name
 from ..common import (
@@ -34,7 +34,8 @@ from ..events import event_zone
 from ..guildos import MAX_BYTES, GuildOSRow, ImportError_, parse_roster
 from ..ladder import (
     APPOINTED, DEMOTE, FROSTLING, HEADMASTER, PROMOTE, RANK_NAMES, RANK_SUMMARY, RESET, SNOWCALLER, TOP_EARNED,
-    Change, Facts, Status, days_since, decide, in_week, marked_last_seen, rank_name, status, tenure_start, week_start,
+    Change, Facts, Status, days_since, decide, in_week, marked_last_seen, promotion_skip, rank_name, status, tenure_start,
+    PROMOTION_HOUR, SATURDAY, parse_time, week_start,
 )
 from ..level60 import LEVEL_CAP, entry_key
 from ..tenure import ensure_baseline
@@ -54,6 +55,19 @@ RANK_CHOICES = [app_commands.Choice(name=f"{n}. {name}", value=n) for n, name in
 ROLE_RANK_CHOICES = [c for c in RANK_CHOICES if c.value != FROSTLING]
 YES_NO = [app_commands.Choice(name="Yes", value="yes"), app_commands.Choice(name="No", value="no")]
 REASONS = {"promote": "Saturday promotion", "demote": "inactive 30+ days", "reset": "rejoined the guild", "set": "set by an officer"}
+
+
+def next_promotion_time(now: datetime.datetime) -> datetime.datetime:
+    """The coming Saturday 12:00 local time (today, when it is Saturday before noon), as UTC."""
+    zone = event_zone()
+    local = now.astimezone(zone)
+    day = local.date() + datetime.timedelta(days=(SATURDAY - local.weekday()) % 7)
+    return datetime.datetime.combine(day, datetime.time(PROMOTION_HOUR), tzinfo=zone).astimezone(datetime.timezone.utc)
+
+
+def before_saturday_noon(now: datetime.datetime) -> bool:
+    local = now.astimezone(event_zone())
+    return local.weekday() == SATURDAY and local.hour < PROMOTION_HOUR
 
 
 def utcnow() -> datetime.datetime:
@@ -313,6 +327,99 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
         self.bot = bot
         self.lock = asyncio.Lock()   # one apply at a time, so two officers can't double-promote
 
+    async def cog_load(self) -> None:
+        self.tick.start()
+
+    async def cog_unload(self) -> None:
+        self.tick.cancel()
+
+    # ---- automatic Saturday run ----
+    async def week_has_run(self, row, now: datetime.datetime) -> bool:
+        start = week_start(now)
+        for r in await self.bot.db.list_ladder_runs(row["id"], 5):
+            at = parse_time(r["at"])
+            if not r["voided_at"] and at is not None and at >= start:
+                return True
+        return False
+
+    async def submit_roster(self, row, data: Optional[bytes], filename: Optional[str], user_id: int,
+                            now: datetime.datetime) -> tuple[str, Plan]:
+        """A GuildOS CSV came in. Returns (mode, plan):
+        "scheduled": Saturday before noon, held until noon and then run by itself;
+        "apply": the update should be applied now (the caller does it);
+        "preview": show the preview with an Apply button (no CSV, or this week already ran).
+        Raises ImportError_ for a bad file."""
+        rows = parse_roster(data) if data is not None else None
+        plan = await self.build_plan(row, rows, now)
+        if data is None:
+            return "preview", plan
+        if before_saturday_noon(now):
+            await self.bot.db.save_pending(row["id"], data, filename, user_id, now.isoformat(),
+                                           next_promotion_time(now).isoformat())
+            return "scheduled", plan
+        if await self.week_has_run(row, now):
+            return "preview", plan
+        return "apply", plan
+
+    async def run_now(self, discord_guild: discord.Guild, row, actor) -> str:
+        """Run this week's update at once: from the held CSV when there is one, else the last import."""
+        pending = await self.bot.db.get_pending(row["id"])
+        rows = parse_roster(pending["csv"]) if pending is not None else None
+        plan = await self.build_plan(row, rows, utcnow())
+        text = await self.apply_plan(discord_guild, row, plan, actor)
+        await self.bot.db.clear_pending(row["id"])
+        return text
+
+    @tasks.loop(minutes=1)
+    async def tick(self) -> None:
+        try:
+            await self.run_due()
+        except Exception:
+            log.exception("Automatic Saturday update failed")
+
+    @tick.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def run_due(self) -> int:
+        """Run every held CSV whose time has come. Returns how many ran."""
+        now, ran = utcnow(), 0
+        for p in await self.bot.db.all_pending():
+            run_at, retry_at = parse_time(p["run_at"]), parse_time(p["next_try_at"])
+            if run_at is None or run_at > now or p["attempts"] >= 2 or (retry_at is not None and retry_at > now):
+                continue
+            row = await self.bot.db.get_guild_by_id(p["guild_id"])
+            if row is None:
+                await self.bot.db.clear_pending(p["guild_id"])
+                continue
+            guild = self.bot.get_guild(row["server_id"])
+            if guild is None:
+                continue
+            if await self.week_has_run(row, now):   # someone ran it by hand first
+                await self.bot.db.clear_pending(row["id"])
+                continue
+            actor = guild.get_member(p["uploaded_by"]) or self.bot.user
+            try:
+                text = await self.run_now(guild, row, actor)
+                ran += 1
+                log.info("Saturday update for %s ran automatically: %s", row["name"], text[:100])
+            except Exception as exc:
+                log.exception("Automatic Saturday update for %s failed", row["name"])
+                attempts = p["attempts"] + 1
+                retry = (now + datetime.timedelta(minutes=15)).isoformat() if attempts == 1 else None
+                await self.bot.db.pending_failed(row["id"], attempts, retry)
+                reason = str(exc) if isinstance(exc, BotError) else "an unexpected error (see the bot's log)"
+                tail = ("It will try once more in 15 minutes." if attempts == 1 else
+                        "The second try failed too. Run it by hand with `/ladder run` or the button on the web page.")
+                channel = guild.get_channel(row["officer_channel_id"]) if row["officer_channel_id"] else None
+                if channel is not None:
+                    try:
+                        await channel.send(f"⚠️ The automatic Saturday update for **{esc(row['name'])}** failed: {reason} {tail}",
+                                           allowed_mentions=discord.AllowedMentions.none())
+                    except discord.HTTPException:
+                        log.warning("Couldn't report the failed update to the officer channel")
+        return ran
+
     async def pick_guild(self, interaction: discord.Interaction, guild: Optional[str], admin_only: bool = False):
         """The guild named, or the only WoW: Forever guild the caller can manage."""
         admin = await is_admin(self.bot, interaction.user)
@@ -414,20 +521,48 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
         if roster is not None and roster.size > MAX_BYTES:
             raise BotError("That file is too big for a GuildOS roster export.")
         await interaction.response.defer(ephemeral=True, thinking=True)
-        rows = None
+        data = None
         if roster is not None:
             try:
-                rows = parse_roster(await roster.read())
-            except ImportError_ as exc:
-                raise BotError(str(exc))
+                data = await roster.read()
             except discord.HTTPException:
                 raise BotError("Couldn't download that file from Discord. Try again.")
-        plan = await self.build_plan(row, rows, utcnow())
-        embed, text = preview(row, plan)
+        try:
+            mode, plan = await self.submit_roster(row, data, roster.filename if roster else None, interaction.user.id, utcnow())
+        except ImportError_ as exc:
+            raise BotError(str(exc))
+        if mode == "apply":
+            text = await self.apply_plan(interaction.guild, row, plan, interaction.user)
+            await interaction.followup.send(text[:2000], ephemeral=True)
+            return
+        embed, text = preview(row, plan, scheduled=(mode == "scheduled"))
         await interaction.followup.send(
             embed=embed, file=discord.File(io.BytesIO(text.encode()), filename="ladder-preview.txt"),
-            view=ApplyView(self, row, plan, interaction.user.id), ephemeral=True,
+            view=ApplyView(self, row, plan, interaction.user.id) if mode == "preview" else discord.utils.MISSING,
+            ephemeral=True,
         )
+
+    @app_commands.command(name="run", description="Run this week's promotions now (uses the held CSV, else the last import)")
+    @app_commands.describe(guild="Only needed if there is more than one WoW: Forever guild")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def run(self, interaction: discord.Interaction, guild: Optional[str] = None):
+        row = await self.pick_guild(interaction, guild)
+        if row["welcome_channel_id"] is None or row["officer_channel_id"] is None:
+            raise BotError(f"**{row['name']}** needs a welcome channel and an officer channel (`/guild channels`).")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text = await self.run_now(interaction.guild, row, interaction.user)
+        await interaction.followup.send(text[:2000], ephemeral=True)
+
+    @app_commands.command(name="cancel", description="Cancel the CSV held for Saturday noon")
+    @app_commands.describe(guild="Only needed if there is more than one WoW: Forever guild")
+    @app_commands.autocomplete(guild=guild_autocomplete)
+    async def cancel(self, interaction: discord.Interaction, guild: Optional[str] = None):
+        row = await self.pick_guild(interaction, guild)
+        if await self.bot.db.get_pending(row["id"]) is None:
+            raise BotError("No CSV is waiting for Saturday noon.")
+        await self.bot.db.clear_pending(row["id"])
+        await audit(self.bot, interaction.guild, interaction.user, "Scheduled Saturday update cancelled", guild_display(row))
+        await interaction.response.send_message("Cancelled. Nothing will run automatically; upload again or use `/ladder run`.", ephemeral=True)
 
     async def build_plan(self, row, csv_rows: Optional[dict[str, GuildOSRow]], now: datetime.datetime) -> Plan:
         """This week's changes. `csv_rows` None means no new GuildOS file: the values of the last import are
@@ -445,6 +580,9 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
                 "Time in the guild isn't tracked for this guild (turn on `/guild dailycheck` and set an officer channel), "
                 "so nobody can reach Scholar or above."
             )
+        if in_week(row["promotions_skipped_at"], now):
+            plan.warnings.append("All promotions and inactivity drops are skipped for this guild this week (set on the "
+                                 "web page).")
         roles = role_map(row)
         missing = [rank_name(n) for n in range(2, TOP_EARNED + 1) if n not in roles]
         if missing:
@@ -498,8 +636,11 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
             facts = data.facts(entry, today, csv_rows.get(normalize_name(entry.name)), use_stored=reuse,
                                professions=professions.get(key))
             change, st = decide(key, entry.name, current[key], facts, now,
-                                r["promoted_at"] if r is not None else None, r["skip_week"] if r is not None else None,
+                                r["promoted_at"] if r is not None else None,
+                                promotion_skip(r["skip_week"] if r is not None else None, row["promotions_skipped_at"], now),
                                 r["demoted_at"] if r is not None else None)
+            if change is not None and change.kind == DEMOTE and in_week(row["promotions_skipped_at"], now):
+                change = None      # skipped for the whole guild this week: no drops either
             if change is not None:
                 plan.changes.append(change)
             elif st.qualifies:
@@ -528,6 +669,10 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
                     skipped.append(group[0].name)
                     continue
                 changes += group
+            # Skipped on the web page after the preview was made: drop its promotions and inactivity drops (resets stay).
+            promotions_skipped = in_week((await self.bot.db.get_guild_by_id(row["id"]))["promotions_skipped_at"], now)
+            if promotions_skipped:
+                changes = [c for c in changes if c.kind not in (PROMOTE, DEMOTE)]
             at = await self.bot.db.apply_ladder(
                 row["id"], plan.imports, [(c.key, c.name, c.new, c.kind) for c in changes], actor.id,
             )
@@ -537,6 +682,8 @@ class Ladder(commands.GroupCog, group_name="ladder", group_description="The WoW:
                 warnings = await sync_ladder_roles(self.bot, discord_guild, row, data)
             except BotError as exc:
                 warnings = [f"Discord roles weren't updated: {exc}"]
+            if promotions_skipped:
+                warnings.append("Promotions and drops are skipped for this guild this week, so none were made.")
             promotions = [c for c in changes if c.kind == PROMOTE]
             sent: list = []
             posted = await post_promotions(discord_guild, row, promotions, plan.owners, sent)
@@ -620,12 +767,14 @@ def summary_counts(changes: list[Change]) -> str:
     return f"{p} promotion(s), {d} demotion(s), {r} rejoin reset(s)"
 
 
-def preview(row, plan: Plan) -> tuple[discord.Embed, str]:
+def preview(row, plan: Plan, scheduled: bool = False) -> tuple[discord.Embed, str]:
     week = week_start(plan.made_at).astimezone(event_zone())
     embed = discord.Embed(
         title=f"Saturday update preview · {row['name']}",
-        description=f"Promotion week starting {week:%a %b %d, %I:%M %p}. **Nothing changes until you press Apply.** "
-                    "The attached file lists every change.",
+        description=f"Promotion week starting {week:%a %b %d, %I:%M %p}. " + (
+            "**The CSV is held and the update runs by itself at Saturday 12:00 PM Pacific** (this is today's preview; "
+            "it is rebuilt at noon). Cancel with `/ladder cancel` or on the web page. "
+            if scheduled else "**Nothing changes until you press Apply.** ") + "The attached file lists every change.",
         colour=ICE,
     )
     promos = plan.of(PROMOTE)
@@ -841,7 +990,7 @@ class RankCommands(commands.Cog):
     def _status(self, data, entry, facts, now) -> Status:
         r = data.ladder.get(entry_key(entry))
         return status(data.rank_of(entry), facts, now, r["promoted_at"] if r is not None else None,
-                      r["skip_week"] if r is not None else None)
+                      promotion_skip(r["skip_week"] if r is not None else None, data.row["promotions_skipped_at"], now))
 
     async def rank_embed(self, discord_guild, g, data: LadderData, entry: RosterEntry, now=None) -> discord.Embed:
         now = now or utcnow()

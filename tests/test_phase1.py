@@ -250,7 +250,7 @@ def test_commands_register():
             "alt add", "alt remove", "alt list",
             "player stats",
             "event create", "event start", "event end", "event edit", "event status", "event cancel",
-            "ladder roles", "ladder update", "ladder set", "ladder lead",
+            "ladder roles", "ladder update", "ladder run", "ladder cancel", "ladder set", "ladder lead",
         }
         assert expected == found
         # Discord rejects malformed commands at sync time; to_dict catches most of that locally.

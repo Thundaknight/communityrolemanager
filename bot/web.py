@@ -42,7 +42,7 @@ from .checkers import normalize_name
 from .common import BotError, audit, guild_display, is_admin
 from .events import event_zone
 from .guildos import MAX_BYTES, ImportError_, parse_roster
-from .ladder import RANK_NAMES, rank_name, week_start
+from .ladder import RANK_NAMES, in_week, rank_name, week_start
 from .level60 import entry_key
 from .cogs.weather import (
     HIDDEN_NAME, hidden_reason, is_category, is_forum, is_hidden, is_thread, is_voice, lookup, parse_ids,
@@ -314,6 +314,9 @@ class WebApp:
             web.get("/guild/{gid}", self.guild_page),
             web.post("/guild/{gid}/inactive", self.toggle_inactive),
             web.post("/guild/{gid}/rank", self.set_rank),
+            web.post("/guild/{gid}/skip", self.skip_promotions),
+            web.post("/guild/{gid}/run", self.run_promotions),
+            web.post("/guild/{gid}/cancelrun", self.cancel_run),
             web.post("/guild/{gid}/void", self.void_run),
             web.post("/guild/{gid}/upload", self.upload),
             web.post("/guild/{gid}/apply", self.apply),
@@ -511,16 +514,18 @@ class WebApp:
         week = week_start(datetime.datetime.now(datetime.timezone.utc)).date().isoformat()
         parts = [
             '<h2>Saturday update</h2><div class="box">'
-            "<p>Same as <code>/ladder update</code>: you'll see a preview first, and nothing changes until you press "
-            "Apply. Run it after 12:00 PM Pacific on Saturday.</p>"
+            "<p>Upload the GuildOS CSV. Before Saturday 12:00 PM Pacific it is held and the update runs by itself at "
+            "noon; after noon it runs as soon as the file is read. If no CSV comes in, start it by hand below.</p>"
+            + await self._pending_box(row, csrf) +
             f'<form method="post" enctype="multipart/form-data" action="/guild/{row["id"]}/upload">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
             '<input type="file" name="roster" accept=".csv,text/csv" required> '
-            "<button>Upload GuildOS Roster CSV and preview</button></form>"
+            "<button>Upload GuildOS Roster CSV</button></form>"
             f'<form method="post" action="/guild/{row["id"]}/upload" style="margin-top:8px">'
             f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="reuse" value="1">'
             '<button class="plain">Preview without a new CSV (reuse the last import)</button></form>'
-            f'<p class="muted">Current promotion week started {e(week)}.</p></div>'
+            f'<p class="muted">Current promotion week started {e(week)}.</p>'
+            + self._skip_box(row, csrf) + '</div>'
         ]
         parts.append(await self._runs_section(row, server, csrf))
         if not row["ingame_link"]:
@@ -658,6 +663,85 @@ class WebApp:
         msg = f"{entry.name} is marked inactive." if on else f"{entry.name} is active again."
         raise web.HTTPFound(f"/guild/{row['id']}?" + urlencode({"msg": msg}))
 
+    async def _pending_box(self, row, csrf: str) -> str:
+        pending = await self.bot.db.get_pending(row["id"])
+        cancel = ""
+        if pending is None:
+            text = '<p class="muted">No CSV is waiting. "Run promotions now" uses the last import.</p>'
+        else:
+            when = datetime.datetime.fromisoformat(pending["run_at"]).astimezone(event_zone()).strftime("%A %Y-%m-%d %H:%M")
+            if pending["attempts"] >= 2:
+                text = ('<p><span class="tag warn">Failed</span> The automatic run failed twice. Check the officer channel, '
+                        "then run it by hand.</p>")
+            elif pending["attempts"] == 1:
+                text = '<p><span class="tag warn">Retrying</span> The first automatic run failed; one more try is due shortly.</p>'
+            else:
+                text = f'<p><span class="tag">Scheduled</span> A CSV is held and runs automatically {e(when)} Pacific.</p>'
+            cancel = (f'<form class="inline" method="post" action="/guild/{row["id"]}/cancelrun" style="display:inline">'
+                      f'<input type="hidden" name="csrf" value="{csrf}"><button class="plain">Cancel held CSV</button></form> ')
+        run = (f'<form class="inline" method="post" action="/guild/{row["id"]}/run" style="display:inline" '
+               'onsubmit="return confirm(\'Run promotions now?\')">'
+               f'<input type="hidden" name="csrf" value="{csrf}"><button>Run promotions now</button></form>')
+        return f'<div class="actions">{text}{cancel}{run}</div>'
+
+    async def run_promotions(self, request: web.Request) -> web.StreamResponse:
+        """Start this week's promotions by hand (the held CSV, else the last import). Same as /ladder run."""
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        row, server, member = await self.require_guild(request, session)
+        await self._form(request, session)
+        back = f'<p><a href="/guild/{row["id"]}">Back to {e(row["name"])}</a></p>'
+        if row["checker"] != "wowforever" or not row["ingame_link"] or row["welcome_channel_id"] is None \
+                or row["officer_channel_id"] is None:
+            return self._page("Run", "<h1>Run promotions</h1><p>The guild needs a link to its in-game guild, a welcome channel "
+                                     "and an officer channel.</p>" + back, session)
+        try:
+            text = await self.ladder.run_now(server, row, member)
+        except (BotError, ImportError_) as exc:
+            text = str(exc)
+        return self._page("Applied", f"<h1>Saturday update</h1><pre>{e(md_to_text(text))}</pre>" + back, session)
+
+    async def cancel_run(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        row, server, member = await self.require_guild(request, session)
+        await self._form(request, session)
+        await self.bot.db.clear_pending(row["id"])
+        await audit(self.bot, server, member, "Scheduled Saturday update cancelled", guild_display(row), "from the web page")
+        raise web.HTTPFound(f"/guild/{row['id']}?" + urlencode({"msg": "The held CSV was cancelled. Nothing will run automatically."}))
+
+    def _skip_box(self, row, csrf: str) -> str:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        skipped = in_week(row["promotions_skipped_at"], now)
+        ends = (week_start(now) + datetime.timedelta(days=7)).astimezone(event_zone()).strftime("%A %Y-%m-%d %H:%M")
+        text = (f'<p><span class="tag warn">Promotions skipped</span> No one is promoted or dropped this week (until {e(ends)} Pacific). '
+                "A preview already made applies without its promotions and drops.</p>"
+                if skipped else
+                '<p class="muted">Promotions run normally this week. Skipping lasts until the promotion week ends.</p>')
+        label = "Allow promotions again" if skipped else "Skip all promotions this week"
+        return (f'<form method="post" action="/guild/{row["id"]}/skip" style="margin-top:12px">{text}'
+                f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="skip" value="{0 if skipped else 1}">'
+                f'<button class="{"plain" if skipped else "warn"}">{label}</button></form>')
+
+    async def skip_promotions(self, request: web.Request) -> web.StreamResponse:
+        """Skip every promotion in the guild for the current promotion week, or lift that. Website only."""
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        row, server, member = await self.require_guild(request, session)
+        form = await self._form(request, session)
+        if row["checker"] != "wowforever":
+            raise web.HTTPBadRequest(text="Only WoW: Forever guilds have the rank ladder.")
+        skip = str(form.get("skip", "")) == "1"
+        when = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds") if skip else None
+        await self.bot.db.update_guild(row["id"], promotions_skipped_at=when)
+        await audit(self.bot, server, member, "Promotions skipped for the week" if skip else "Promotions allowed again",
+                    guild_display(row), "from the web page" if skip else "skip lifted, from the web page")
+        msg = ("All promotions are skipped for this promotion week." if skip else "Promotions are allowed again this week.")
+        raise web.HTTPFound(f"/guild/{row['id']}?" + urlencode({"msg": msg}))
+
     async def set_rank(self, request: web.Request) -> web.StreamResponse:
         """Set a character's rank by hand: the website's `/ladder set rank`. Not counted as that week's promotion."""
         session = self.session(request)
@@ -754,23 +838,32 @@ class WebApp:
         if not reuse and not isinstance(upload, web.FileField):
             return self._page("Upload", "<h1>Upload</h1><p>Choose the Roster CSV first.</p>" + back, session)
         try:
-            rows = None if reuse else parse_roster(upload.file.read(MAX_BYTES + 1))
-            plan = await self.ladder.build_plan(row, rows, datetime.datetime.now(datetime.timezone.utc))
+            data = None if reuse else upload.file.read(MAX_BYTES + 1)
+            mode, plan = await self.ladder.submit_roster(
+                row, data, None if reuse else upload.filename, session["uid"], datetime.datetime.now(datetime.timezone.utc))
         except ImportError_ as exc:
             return self._page("Upload", f"<h1>Upload</h1><p>{e(md_to_text(str(exc)))}</p>" + back, session)
         except BotError as exc:
             return self._page("Upload", f"<h1>Upload</h1><p>{e(md_to_text(str(exc)))}</p>" + back, session)
+        if mode == "apply":
+            try:
+                text = await self.ladder.apply_plan(server, row, plan, member)
+            except BotError as exc:
+                text = str(exc)
+            return self._page("Applied", f"<h1>Saturday update</h1><pre>{e(md_to_text(text))}</pre>" + back, session)
         now = time.time()
         self.plans = {t: p for t, p in self.plans.items() if p[3] > now}
         token = secrets.token_urlsafe(24)
         self.plans[token] = (session["uid"], row["id"], plan, now + PLAN_SECONDS)
-        embed, text = preview(row, plan)
+        embed, text = preview(row, plan, scheduled=(mode == "scheduled"))
         fields = "".join(f"<h3>{e(f.name)}</h3><p>{e(md_to_text(f.value)).replace(chr(10), '<br>')}</p>" for f in embed.fields)
         csrf = csrf_token(self.config.secret, session)
         body = (f"<h1>{e(embed.title)}</h1><p>{e(md_to_text(embed.description or ''))}</p><div class=\"box\">{fields}</div>"
-                f'<form method="post" action="/guild/{row["id"]}/apply"><input type="hidden" name="csrf" value="{csrf}">'
-                f'<input type="hidden" name="token" value="{token}"><button>Apply</button> '
-                f'<a href="/guild/{row["id"]}">Cancel</a></form>'
+                + (f'<form method="post" action="/guild/{row["id"]}/cancelrun"><input type="hidden" name="csrf" value="{csrf}">'
+                   '<button class="plain">Cancel held CSV</button></form>' if mode == "scheduled" else
+                   f'<form method="post" action="/guild/{row["id"]}/apply"><input type="hidden" name="csrf" value="{csrf}">'
+                   f'<input type="hidden" name="token" value="{token}"><button>Apply</button> '
+                   f'<a href="/guild/{row["id"]}">Cancel</a></form>') +
                 f"<h2>Every change</h2><pre>{e(text)}</pre>")
         return self._page("Preview", body, session)
 

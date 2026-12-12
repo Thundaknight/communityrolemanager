@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 25
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -434,10 +434,29 @@ INSERT INTO ladder_runs (guild_id, at, by_user)
     SELECT guild_id, at, MAX(by_user) FROM ladder_history WHERE reason IN ('promote', 'demote', 'reset') GROUP BY guild_id, at;
 """
 
+# v24: `guilds.promotions_skipped_at` (UTC), set from the officer web page: while it falls in the current promotion
+# week, the Saturday update makes no promotions for the guild (inactivity drops still run).
+_SCHEMA_V24 = "ALTER TABLE guilds ADD COLUMN promotions_skipped_at TEXT;"
+
+# v25: a GuildOS CSV uploaded on Saturday before noon waits here until noon, then the update runs by itself.
+# `attempts` counts failed runs (the bot retries once, 15 minutes after the first failure).
+_SCHEMA_V25 = """
+CREATE TABLE ladder_pending (
+    guild_id     INTEGER PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,
+    csv          BLOB    NOT NULL,
+    filename     TEXT,
+    uploaded_by  INTEGER NOT NULL,
+    uploaded_at  TEXT    NOT NULL,
+    run_at       TEXT    NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    next_try_at  TEXT
+);
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
@@ -463,6 +482,7 @@ GUILD_EDITABLE = {
     "quest_champion_role_id",
     "honor_champion_role_id",
     "ladder_roles",
+    "promotions_skipped_at",
 }
 
 
@@ -1019,6 +1039,26 @@ class Database:
         """Remember the promotion post of the run at `at`, so voiding the run can delete it."""
         await self._run("UPDATE ladder_runs SET channel_id = ?, message_ids = ? WHERE guild_id = ? AND at = ?",
                         (channel_id, ",".join(str(m) for m in message_ids), guild_id, at))
+
+    async def save_pending(self, guild_id: int, csv: bytes, filename: Optional[str], user_id: int,
+                           uploaded_at: str, run_at: str) -> None:
+        """Hold a CSV until `run_at` (replaces an earlier one)."""
+        await self._run(
+            "INSERT OR REPLACE INTO ladder_pending (guild_id, csv, filename, uploaded_by, uploaded_at, run_at, attempts, next_try_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 0, NULL)", (guild_id, csv, filename, user_id, uploaded_at, run_at))
+
+    async def get_pending(self, guild_id: int) -> Optional[aiosqlite.Row]:
+        return await self._one("SELECT * FROM ladder_pending WHERE guild_id = ?", (guild_id,))
+
+    async def clear_pending(self, guild_id: int) -> None:
+        await self._run("DELETE FROM ladder_pending WHERE guild_id = ?", (guild_id,))
+
+    async def all_pending(self) -> list[aiosqlite.Row]:
+        return await self._all("SELECT * FROM ladder_pending")
+
+    async def pending_failed(self, guild_id: int, attempts: int, next_try_at: Optional[str]) -> None:
+        await self._run("UPDATE ladder_pending SET attempts = ?, next_try_at = ? WHERE guild_id = ?",
+                        (attempts, next_try_at, guild_id))
 
     async def list_ladder_runs(self, guild_id: int, limit: int = 5) -> list[aiosqlite.Row]:
         """The latest applied Saturday updates, newest first, with how many promotions, drops and resets each made."""

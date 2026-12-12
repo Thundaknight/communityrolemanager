@@ -124,9 +124,34 @@ def test_guild_page_inactive_toggle_and_csrf(bnet):
     run(go())
 
 
-def test_upload_preview_and_apply(bnet):
+async def _true():
+    return True
+
+
+def test_upload_applies_at_once_when_week_not_run(bnet, monkeypatch):
     async def go():
         env, row, cog, ann = await world(bnet)
+        monkeypatch.setattr('bot.cogs.ladder.before_saturday_noon', lambda now: False)   # real clock may be Saturday morning
+        app, client = await client_for(env, cog, user=env.admin.id)
+        session = await log_in(client)
+        csrf = csrf_token(SECRET, session)
+        import aiohttp
+        form = aiohttp.FormData()
+        form.add_field("csrf", csrf)
+        form.add_field("roster", CSV, filename="Roster.csv", content_type="text/csv")
+        text = await (await client.post(f"/guild/{row['id']}/upload", data=form)).text()
+        assert "Applied: 2 promotion(s)" in text
+        r = await client.post(f"/guild/{row['id']}/cancelrun", data={"csrf": csrf}, allow_redirects=False)
+        assert r.status == 302
+        await client.close()
+    run(go())
+
+
+def test_upload_preview_and_apply(bnet, monkeypatch):
+    async def go():
+        env, row, cog, ann = await world(bnet)
+        monkeypatch.setattr('bot.cogs.ladder.before_saturday_noon', lambda now: False)   # real clock may be Saturday morning
+        cog.week_has_run = lambda *a: _true()   # uploads give a preview with Apply
         app, client = await client_for(env, cog, user=env.admin.id)
         session = await log_in(client)
         csrf = csrf_token(SECRET, session)
@@ -175,6 +200,10 @@ def test_inactive_mark_blocks_promotion_then_drops_after_30_days(bnet):
         drop = next(c for c in plan.changes if c.key == "ann-climber")
         assert (drop.kind, drop.new) == ("demote", SNOWCALLER) and drop.note.startswith("marked inactive")
         assert not any(c.kind == PROMOTE and c.key == "bob-lowbie" for c in plan.changes)
+        # Skipping the whole week (web page) stops the drop as well.
+        await env.db.update_guild(row["id"], promotions_skipped_at=SAT.isoformat())
+        plan = await cog.build_plan(await env.db.get_guild_by_id(row["id"]), csv_rows(), SAT)
+        assert not [c for c in plan.changes if c.key == "ann-climber"] and any("inactivity drops are skipped" in w for w in plan.warnings)
     run(go())
 
 
@@ -237,10 +266,12 @@ def test_header_nav_and_settings_link(bnet):
     run(go())
 
 
-def test_set_rank_and_void_run(bnet):
+def test_set_rank_and_void_run(bnet, monkeypatch):
     async def go():
         import aiohttp
         env, row, cog, ann = await world(bnet)
+        monkeypatch.setattr('bot.cogs.ladder.before_saturday_noon', lambda now: False)   # real clock may be Saturday morning
+        cog.week_has_run = lambda *a: _true()   # uploads give a preview with Apply
         app, client = await client_for(env, cog, user=env.admin.id)
         session = await log_in(client)
         csrf = csrf_token(SECRET, session)
@@ -300,5 +331,46 @@ def test_set_rank_and_void_run(bnet):
         assert (await env.db.get_ladder(gid, "ann-climber"))["rank"] == 3
         # Another guild's admin can't reach it; a run that isn't the latest open one can't be voided.
         assert "on record" in await (await client.post(f"/guild/{gid}/void", data={"at": "nope", "csrf": csrf})).text()
+        await client.close()
+    run(go())
+
+
+def test_skip_all_promotions_for_the_week(bnet, monkeypatch):
+    async def go():
+        import aiohttp
+        env, row, cog, ann = await world(bnet)
+        monkeypatch.setattr('bot.cogs.ladder.before_saturday_noon', lambda now: False)   # real clock may be Saturday morning
+        cog.week_has_run = lambda *a: _true()   # uploads give a preview with Apply
+        app, client = await client_for(env, cog, user=env.admin.id)
+        session = await log_in(client)
+        csrf = csrf_token(SECRET, session)
+        gid = row["id"]
+        text = await (await client.get(f"/guild/{gid}")).text()
+        assert "Skip all promotions this week" in text
+        assert (await client.post(f"/guild/{gid}/skip", data={"skip": "1"})).status == 403          # no CSRF token
+        text = await (await client.post(f"/guild/{gid}/skip", data={"skip": "1", "csrf": csrf})).text()
+        assert "All promotions are skipped" in text and "Allow promotions again" in text and "Promotions skipped" in text
+
+        def upload():
+            form = aiohttp.FormData()
+            form.add_field("csrf", csrf)
+            form.add_field("roster", CSV, filename="Roster.csv", content_type="text/csv")
+            return client.post(f"/guild/{gid}/upload", data=form)
+        text = await (await upload()).text()
+        assert "promotions and inactivity drops are skipped for this guild this week" in text and "Ann Climber: Frostling -&gt; Pupil" not in text
+        # A preview made before the skip still applies without its promotions.
+        await client.post(f"/guild/{gid}/skip", data={"skip": "0", "csrf": csrf})
+        text = await (await upload()).text()
+        token = re.search(r'name="token" value="([^"]+)"', text)[1]
+        await client.post(f"/guild/{gid}/skip", data={"skip": "1", "csrf": csrf})
+        text = await (await client.post(f"/guild/{gid}/apply", data={"csrf": csrf, "token": token})).text()
+        assert "Promotions and drops are skipped for this guild this week" in text
+        assert (await env.db.get_ladder(gid, "ann-climber")) is None or (await env.db.get_ladder(gid, "ann-climber"))["rank"] == 1
+        # Lifted: promotions run again.
+        text = await (await client.post(f"/guild/{gid}/skip", data={"skip": "0", "csrf": csrf})).text()
+        assert "Skip all promotions this week" in text and "Promotions are allowed again" in text
+        text = await (await upload()).text()
+        assert "Ann Climber: Frostling -&gt; Pupil" in text
+        assert [a["action"] for a in await env.db.recent_audit(SERVER, 40)].count("Promotions skipped for the week") == 2
         await client.close()
     run(go())
