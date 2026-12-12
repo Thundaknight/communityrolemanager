@@ -45,7 +45,7 @@ update any section the change affects.**
 | **Level-60 announcements** | Every 15 minutes (WoW: Forever) the bot looks for guild members who just reached level 60 and announces them in the guild's welcome channel: deaths on the way up (not counting battlegrounds), quests completed, their place in the Hall of Fewest Deaths and a flavor line. Pings the player if registered. `/deathboard`, `/questboard` and `/honorboard` show the rankings. |
 | **Events** | Officer+ and admins run stat-tracking events for a WoW: Forever guild (`/event create`, `start`, `end`): honorable kills, quests or creatures killed gained between start and end, with an optional reward. `/event status` shows the top five while it runs; results go to the welcome channel. |
 | **Daily checks** | Every morning at 8:00 Pacific, posts mismatches to each guild's officer channel, and (STFC, SWGOH, WoW: Forever) who joined or left the guild in game since yesterday. Also tracks how long each character has been in the guild. |
-| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): time spent in voice, new Discord members, players who joined a guild, in-game roster changes, images, videos or messages in the channels and categories you choose to watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
+| **Weather Report** | Every morning at 8:30 Pacific, a snowy "weather report" of yesterday in a channel you choose (usually #general-chat): time spent in voice, new Discord members, players who joined a guild, live streams (when a live stream channel is set), images, videos or messages in the channels and categories you choose to watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Gemini can write fresh quips each day. |
 | **Officers** | Officers and Officer+ come from holding the guild's role in Discord or from being assigned with `/officer`. |
 | **Audit log** | Every bot action, decision and denial reason is logged to a channel you choose. |
 | **Departures** | When someone leaves the Discord server, their roster entries and officer posts are cleared, pending applications are closed, and each affected guild's officers are told. |
@@ -461,7 +461,7 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | 🎙️ Voice | How many people spent how long in voice, e.g. "🎙️ **12** people spent **9h 40m** in voice", with the busiest voice channel under it. Only public voice channels that aren't left out; never stage channels, the AFK channel or bots. Only totals are shown, never who was in voice. |
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
-| 🧭 In-game roster changes | Joins and leaves found by this morning's [daily check](#daily-checks), every game it tracks. Left out if the check failed, hasn't finished, or the guild has no officer channel or has its daily check off. |
+| 🔴 Live streams | Only shown when a **Live stream channel** is set (Settings → Weather Report): the number of new messages posted there yesterday, bots and webhooks included, one per stream. |
 | 📸 🎬 💬 Watched channels | A channel, a thread, a forum or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, **voice** (time in voice and how many people), or **all** of them. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. A channel or forum includes its threads and posts, and a category every channel, thread and forum post in it (ones added later too). A watched channel whose busiest spot was one of its threads adds "(most active: Raids)"; a category's "most active" can be a thread. Parts with nothing are left out. Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
@@ -512,7 +512,7 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
 - **Settings** (link next to each server's name), in tabs:
   - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
     Server can change the admin role).
-  - **Weather Report:** on/off, report channel, AI quips on/off, the activity thresholds, **Send a test
+  - **Weather Report:** on/off, report channel, **Live stream channel**, AI quips on/off, the activity thresholds, **Send a test
     report now**, the **watched channels** (add a channel or category and what to count: Images, Videos and links, Messages, Voice or All; change what a watch counts with its dropdown and **Change**; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
   - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
@@ -643,6 +643,13 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-12 (weather report: live streams, no roster line)
+- The Weather Report no longer has the "In-game roster changes" line (the daily check still reports roster changes to the
+  officer channel). New Discord members and "players officially joined a guild" stay.
+- New **Live stream channel** setting (Settings → Weather Report). When set, the report gets a "🔴 N live streams" line:
+  the number of new messages in that channel yesterday (bots and webhooks count, since stream posts usually come from
+  one). With no channel set, or no streams, there is no line. Setup: rebuild only (schema v26 migrates on start).
 
 ### 2026-12-12 (automatic Saturday promotions)
 - The Saturday update now runs by itself. A GuildOS CSV uploaded (website or `/ladder update roster:`) on **Saturday before

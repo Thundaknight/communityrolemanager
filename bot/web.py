@@ -333,6 +333,7 @@ class WebApp:
             web.get("/settings/{sid}", self.settings_page),
             web.post("/settings/{sid}/server", self.save_server),
             web.post("/settings/{sid}/weather", self.save_weather),
+            web.post("/settings/{sid}/weather/livestream", self.save_livestream),
             web.post("/settings/{sid}/weather/test", self.test_weather),
             web.post("/settings/{sid}/weather/watch", self.add_watch),
             web.post("/settings/{sid}/weather/watch/change", self.change_watch),
@@ -688,6 +689,8 @@ class WebApp:
                 status = '<span class="tag warn">Retrying</span><span class="muted">The first automatic run failed.</span>'
             else:
                 status = f'<span class="tag">Scheduled</span><span class="muted">CSV held, runs {e(when)} Pacific.</span>'
+            up = datetime.datetime.fromisoformat(pending["uploaded_at"]).astimezone(event_zone()).strftime("%a %b %d, %I:%M %p")
+            status += f'<span class="muted">Uploaded {e(up)} Pacific.</span>'
             cancel = (f'<form method="post" action="/guild/{row["id"]}/cancelrun">'
                       f'<input type="hidden" name="csrf" value="{csrf}"><button class="plain">Cancel held CSV</button></form>')
         run = (f'<form method="post" action="/guild/{row["id"]}/run" onsubmit="return confirm(\'Run promotions now?\')">'
@@ -1082,6 +1085,13 @@ class WebApp:
             f'<input type="hidden" name="csrf" value="{csrf}">'
             '<button class="plain">Send a test report now</button> '
             '<span class="muted">Posts yesterday\'s report in the audit log channel.</span></form>'
+            + "<h2>Live streams</h2>"
+            + f'<form method="post" action="/settings/{server.id}/weather/livestream" class="settings">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            + field("Live stream channel", "Where live streams are posted. Each new message there yesterday counts as one "
+                    "live stream. The report only has a live stream line when a channel is set.",
+                    select("channel", channels, w["livestream_channel_id"], blank="not set"))
+            + "<button>Save</button></form>"
             + await self._watch_section(server, csrf, show_hidden)
             + await self._exclude_section(server, csrf, w, show_hidden)
         )
@@ -1187,6 +1197,25 @@ class WebApp:
                 await audit(self.bot, server, member, "Admin role set", (admin_role.mention if admin_role else "cleared") + VIA)
                 done.append(f"Admin role: {'@' + admin_role.name if admin_role else 'none'}")
         raise self._back(server, "server", report(done, problems, server))
+
+    async def save_livestream(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        try:
+            channel = self._channel_or_none(server, form, "channel")
+        except BotError as exc:
+            raise self._back(server, "weather", str(exc))
+        w = await self.bot.db.get_weather(server.id)
+        new = channel.id if channel else None
+        if new == w["livestream_channel_id"]:
+            raise self._back(server, "weather", "Nothing changed.")
+        await self.bot.db.set_weather(server.id, livestream_channel_id=new)
+        await audit(self.bot, server, member, "Weather Report live stream channel set",
+                    (channel.mention if channel else "cleared") + VIA)
+        raise self._back(server, "weather", f"Live stream channel: {'#' + channel.name if channel else 'not set'}.")
 
     async def save_weather(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)

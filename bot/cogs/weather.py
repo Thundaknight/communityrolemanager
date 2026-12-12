@@ -187,9 +187,6 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
                             if not m.bot and getattr(m, "joined_at", None) and start <= m.joined_at < end)
     for r in await bot.db.new_guild_members(guild.id, utc_iso(start), utc_iso(end)):
         stats.guild_joins.append((f"{r['name']} ({r['game_name']})", r["joined"]))
-    # The roster check runs this morning (08:00) and compares with yesterday morning's roster.
-    for r in await bot.db.list_roster_changes(guild.id, end.date().isoformat()):
-        stats.roster.append((f"{r['name']} ({r['game_name']})", r["arrivals"], r["departures"]))
 
     rooms = await list_rooms(guild, start)
     by_id = {room.id: room for room, _ in rooms}
@@ -245,7 +242,27 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
     if per_channel:
         stats.busiest = max(per_channel.items(), key=lambda item: item[1])
     await add_voice_time(bot, guild, stats, start, end, excluded, roles)
+    stats.livestreams = await count_livestreams(guild, settings, start, end)
     return stats
+
+
+async def count_livestreams(guild: discord.Guild, settings, start: datetime, end: datetime) -> int:
+    """New messages in the live stream channel yesterday. Stream announcements usually come from a bot or webhook,
+    so those count (only system messages don't). 0 when no channel is set or the bot can't read it."""
+    channel_id = settings["livestream_channel_id"] if "livestream_channel_id" in settings.keys() else None
+    channel = lookup(guild, channel_id) if channel_id else None
+    if channel is None or is_hidden(channel) or not readable(channel, guild.me):
+        if channel_id:
+            log.warning("Weather Report: the live stream channel %s is gone or the bot can't read it", channel_id)
+        return 0
+    count = 0
+    try:
+        async for message in channel.history(limit=None, after=start, before=end):
+            if not message.is_system():
+                count += 1
+    except discord.HTTPException as exc:
+        log.warning("Weather Report: couldn't read the live stream channel: %s", exc)
+    return count
 
 
 async def add_voice_time(bot, guild, stats: Stats, start: datetime, end: datetime, excluded: set[int], roles) -> None:

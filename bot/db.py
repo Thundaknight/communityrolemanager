@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -438,6 +438,10 @@ INSERT INTO ladder_runs (guild_id, at, by_user)
 # week, the Saturday update makes no promotions for the guild (inactivity drops still run).
 _SCHEMA_V24 = "ALTER TABLE guilds ADD COLUMN promotions_skipped_at TEXT;"
 
+# v26: `weather.livestream_channel_id`: the channel where live streams are posted. When set, the Weather Report counts
+# yesterday's new messages there (bots and webhooks included) as live streams.
+_SCHEMA_V26 = "ALTER TABLE weather ADD COLUMN livestream_channel_id INTEGER;"
+
 # v25: a GuildOS CSV uploaded on Saturday before noon waits here until noon, then the update runs by itself.
 # `attempts` counts failed runs (the bot retries once, 15 minutes after the first failure).
 _SCHEMA_V25 = """
@@ -456,11 +460,12 @@ CREATE TABLE ladder_pending (
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
     "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
+    "livestream_channel_id": None,
 }
 WATCH_KINDS = ("pictures", "videos", "messages", "all", "voice")
 

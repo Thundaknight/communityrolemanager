@@ -164,15 +164,15 @@ def test_lines_leave_out_empty_numbers():
         weather.WatchCount("messages", 701, "LFG", True, 4, {1: 2, 2: 2}),                   # a tie: nobody named
     ]
     stats = weather.Stats(messages=120, new_members=1, guild_joins=[("SNOW (STFC)", 2)],
-                          roster=[("SNOW (STFC)", 2, 0), ("Wardens (WoW)", 0, 1)], watches=watches,
+                          livestreams=3, watches=watches,
                           busiest=(7, 80), top_message=("https://x/1", 4, 7))
     lines = weather.build_lines(stats)
-    assert [l.key for l in lines] == ["activity", "new_members", "guild_joins", "roster", "watch1", "watch3", "watch4",
+    assert [l.key for l in lines] == ["activity", "new_members", "guild_joins", "livestreams", "watch1", "watch3", "watch4",
                                       "busiest", "top_message"]
     text = "\n".join(l.text for l in lines)
     assert "🌨️ **-14°C, Crisp**: 120 messages" in text and "120 messages" in text
     assert "**1** new member joined" in text and "**2** players officially joined a guild: SNOW (STFC) 2" in text
-    assert "SNOW (STFC) +2, Wardens (WoW) −1" in text
+    assert "🔴 **3** live streams" in text and "roster changes" not in text
     assert "📸 **3** new images in <#5>\n" in text and "<#7> was the busiest channel (80 messages)" in text
     # A category is a small block: its name, the counts under it, then its busiest channel (none on a tie).
     assert "📂 **Glacial Garden**\n\u2003└ 💬 **5** messages\n\u2003└ most active: <#1>\n" in text
@@ -335,6 +335,11 @@ def test_gather_counts_everything_but_staff_channels():
         assert (garden.name, garden.is_category, garden.count, garden.busiest) == ("Glacial Garden", True, 5, 503)
         assert garden.per_channel[802] == 1                          # the archived thread's image
         assert (videos.count, videos.is_category, videos.busiest) == (2, False, None)   # private, still watched
+        assert stats.livestreams == 0                               # no live stream channel set: no such line
+        await env.db.set_weather(SERVER, livestream_channel_id=502)  # the staff channel: 4 messages yesterday
+        stats = await gather(env.bot, server, await env.db.get_weather(SERVER), start, end)
+        assert stats.livestreams == 4 and "🔴 **4** live streams" in "\n".join(l.text for l in weather.build_lines(stats))
+        await env.db.set_weather(SERVER, livestream_channel_id=None)
 
         # Officer and applications channels, the audit log and the exclude list are left out of the total,
         # but a watched channel is still counted for its own line.
@@ -544,6 +549,11 @@ def test_settings_save_server_and_weather():
         r = await client.post(f"/settings/{SERVER}/weather", data={**base, "enabled": "1", "channel": "600",
                                                                    "ai_quips": "1", "thresholds": "10,50,200,500"})
         assert "Nothing changed." in await r.text()
+        r = await client.post(f"/settings/{SERVER}/weather/livestream", data={"csrf": csrf, "channel": "600"})
+        assert "Live stream channel: #general-chat" in await r.text()
+        assert (await env.db.get_weather(SERVER))["livestream_channel_id"] == 600
+        r = await client.post(f"/settings/{SERVER}/weather/livestream", data={"csrf": csrf, "channel": ""})
+        assert "not set" in await r.text() and (await env.db.get_weather(SERVER))["livestream_channel_id"] is None
         r = await client.post(f"/settings/{SERVER}/weather/test", data={"csrf": csrf})
         assert "Nothing to report" in await r.text() or "Posted the report" in await r.text()
         await client.close()

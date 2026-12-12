@@ -172,7 +172,7 @@ class Stats:
     top_message: Optional[tuple[str, int, int]] = None  # (jump url, reactions, channel id)
     new_members: int = 0                                # joined the Discord server
     guild_joins: list[tuple[str, int]] = field(default_factory=list)          # (guild label, players)
-    roster: list[tuple[str, int, int]] = field(default_factory=list)          # (guild label, joined, left)
+    livestreams: int = 0                                # new messages in the live stream channel (only when one is set)
     watches: list[WatchCount] = field(default_factory=list)
     voice_seconds: int = 0                              # in public voice channels, people only
     voice_people: int = 0
@@ -293,13 +293,9 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
         where = ", ".join(f"{label} {n}" for label, n in stats.guild_joins)
         lines.append(Line("guild_joins", f"🎓 **{total}** {'player' if total == 1 else 'players'} officially joined a guild: "
                                          f"{where}", total))
-    if stats.roster:
-        parts = []
-        for label, joined, left in stats.roster:
-            change = " / ".join(x for x in (f"+{joined}" if joined else "", f"−{left}" if left else "") if x)
-            parts.append(f"{label} {change}")
-        total = sum(j + l for _, j, l in stats.roster)
-        lines.append(Line("roster", "🧭 In-game roster changes: " + ", ".join(parts), total))
+    if stats.livestreams:
+        lines.append(Line("livestreams", f"🔴 **{stats.livestreams}** live {'stream' if stats.livestreams == 1 else 'streams'}",
+                          stats.livestreams))
     categories: dict[int, list[WatchCount]] = {}
     for watch in stats.watches:
         if watch.is_category:
@@ -392,8 +388,6 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
             facts["voice"] = {"people": stats.voice_people, "minutes": stats.voice_seconds // 60}
         elif line.key == "guild_joins":
             facts["guild_joins"] = {label: n for label, n in stats.guild_joins}
-        elif line.key == "roster":
-            facts["roster"] = {label: {"joined": j, "left": l} for label, j, l in stats.roster}
         elif line.key.startswith("watch"):
             watch = stats.watches[int(line.key.removeprefix("watch")) - 1]
             if watch.kind == "voice":
