@@ -994,3 +994,12 @@ def test_settings_tick_several_kinds():
         assert [w["kind"] for w in await env.db.list_watches(SERVER)] == ["all"]
         await client.close()
     run(go())
+
+
+def test_blank_line_before_the_watched_channels():
+    from datetime import date
+    lines = [weather.Line("livestreams", "🔴 **3** live streams", 3), weather.Line("watch1", "📂 **Hall**", 1),
+             weather.Line("watch2", "📂 **Garden**", 1), weather.Line("busiest", "🔥 busiest", 1)]
+    quips = {"opener": "Hi", "summary": "s", "signoff": "bye"}
+    text = weather.build_embed(lines, quips, date(2026, 12, 16), date(2026, 12, 15)).description
+    assert "live streams\n\n📂 **Hall**\n📂 **Garden**\n🔥 busiest" in text

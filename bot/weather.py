@@ -495,7 +495,10 @@ def merge_quips(ai: Optional[dict[str, str]], fallback: dict[str, str]) -> dict[
 def build_embed(lines: list[Line], quips: dict[str, Any], today: date, yesterday: date, test: bool = False
                 ) -> discord.Embed:
     parts = [quips["opener"], f"Today is **{long_date(today)}**, and here's what happened yesterday!", ""]
-    parts += [line.text for line in lines]
+    for i, line in enumerate(lines):
+        if i and line.key.startswith("watch") and not lines[i - 1].key.startswith("watch"):
+            parts.append("")   # a blank line between the general facts and the watched channels
+        parts.append(line.text)
     parts += ["", f"*{quips['summary']}*", "", quips["signoff"]]
     embed = discord.Embed(title=TITLE, description="\n".join(parts)[:4000], colour=COLOUR)
     footer = f"Report for {yesterday:%A}, {yesterday:%B} {yesterday.day}"
