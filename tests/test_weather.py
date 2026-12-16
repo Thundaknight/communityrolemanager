@@ -591,7 +591,7 @@ def test_settings_threads_and_forums():
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         assert "🔊 Raid Comms (voice)</option>" in text
         assert "Watching 🔊 Raid Comms: voice." in await (await post_raw(client, csrf, "watch", target="660", kind="voice")).text()
-        assert '<option value="voice">Voice</option>' in text
+        assert '<input type="checkbox" name="kind" value="voice"> Voice' in text
         await client.close()
     run(go())
 
@@ -627,9 +627,9 @@ def test_settings_watches_and_exclusions():
         assert "Watching 📁 Glacial Garden: all." in await (await post("watch", target="700", kind="all")).text()
         watches = await env.db.list_watches(SERVER)
         assert [(w["target_id"], w["kind"]) for w in watches] == [(700, "pictures"), (600, "messages"), (700, "all")]
-        assert '<option value="all">All</option>' in await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
         text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
-        assert "📁 Glacial Garden</td>" in text and '<option value="pictures" selected>Images' in text
+        assert "📁 Glacial Garden</td>" in text and 'value="pictures" checked> Images' in text   # a row's ticked boxes
+        assert 'value="all"' not in text and "<summary>All</summary>" in text                      # "all" = all four ticked
         # Change what a watch counts: messages -> all -> videos; a clash with another watch is refused.
         gc = str(watches[1]["id"])
         assert "#general-chat now counts all (was messages)." in await (await post("watch/change", id=gc, kind="all")).text()
@@ -951,4 +951,46 @@ def test_upgrade_lets_watches_count_voice(tmp_path):
         assert [(w["target_id"], w["kind"]) for w in await db.list_watches(SERVER)] == [(700, "all"), (700, "voice")]
         assert len(await db.open_voice_sessions(SERVER)) == 1          # the voice log is untouched
         await db.close()
+    run(go())
+
+
+def test_watch_kinds_can_be_combined():
+    from bot.db import join_kinds, parse_kinds
+    assert join_kinds(["voice", "messages"]) == "messages,voice" and join_kinds(["messages"]) == "messages"
+    assert join_kinds(["voice", "pictures", "videos", "messages"]) == "all" and parse_kinds("all") == (
+        "pictures", "videos", "messages", "voice")
+    for bad in ("", "smiles", "messages,smiles"):
+        with pytest.raises(ValueError):
+            parse_kinds(bad)
+    # One line per watch, shaped like the old "all" line but with only the ticked parts.
+    both = weather.WatchCount("messages,voice", 5, "raid", False, 7, {5: 7}, {"messages": 7}, voice_seconds=1500, voice_people=2)
+    assert weather.build_lines(weather.Stats(watches=[both]))[0].text == "❄️ <#5>: 💬 **7** messages · 🎙️ **25m** in voice"
+    quiet = weather.WatchCount("messages,voice", 5, "raid", False, 0, voice_seconds=1500)
+    assert weather.build_lines(weather.Stats(watches=[quiet]))[0].text == "❄️ <#5>: 🎙️ **25m** in voice"
+    no_images = weather.WatchCount("videos,messages", 5, "raid", False, 4, {5: 4}, {"pictures": 9, "videos": 1, "messages": 4})
+    assert weather.build_lines(weather.Stats(watches=[no_images]))[0].text == "❄️ <#5>: 🎬 **1** video or link · 💬 **4** messages"
+
+
+def test_settings_tick_several_kinds():
+    async def go():
+        env, row, g, server = await settings_world()
+        client, csrf = await logged_in(env, env.admin.id)
+        post = lambda path, **data: client.post(f"/settings/{SERVER}/weather/{path}", data={"csrf": csrf, **data})
+        # Boxes ticked in any order make one watch holding the set; none ticked is refused.
+        assert "Watching #general-chat: messages and voice." in await (await post("watch", target="600", kind=["voice", "messages"])).text()
+        assert "Pick what to count" in await (await client.post(f"/settings/{SERVER}/weather/watch",
+                                                                 data={"csrf": csrf, "target": "700"})).text()
+        watches = await env.db.list_watches(SERVER)
+        assert [(w["target_id"], w["kind"]) for w in watches] == [(600, "messages,voice")]
+        text = await (await client.get(f"/settings/{SERVER}?tab=weather")).text()
+        assert 'value="messages" checked' in text and 'value="voice" checked' in text and 'value="pictures" checked' not in text
+        assert "<summary>Messages and voice</summary>" in text
+        wid = str(watches[0]["id"])
+        assert "already counts messages and voice" in await (await post("watch/change", id=wid, kind=["messages", "voice"])).text()
+        assert "now counts images and messages (was messages and voice)" in await (
+            await post("watch/change", id=wid, kind=["pictures", "messages"])).text()
+        assert "now counts all (was images and messages)" in await (
+            await post("watch/change", id=wid, kind=["pictures", "videos", "messages", "voice"])).text()
+        assert [w["kind"] for w in await env.db.list_watches(SERVER)] == ["all"]
+        await client.close()
     run(go())

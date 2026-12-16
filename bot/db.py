@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -457,17 +457,47 @@ CREATE TABLE ladder_pending (
 );
 """
 
+# v27: a watch can count any combination of kinds, stored as "messages,voice" (canonical order; "all" = every kind), so
+# the kind CHECK is dropped. The table is rebuilt as in v22; every watch is kept.
+_SCHEMA_V27 = """
+CREATE TABLE weather_watches_new (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind      TEXT    NOT NULL,
+    UNIQUE (server_id, target_id, kind)
+);
+INSERT INTO weather_watches_new (id, server_id, target_id, kind) SELECT id, server_id, target_id, kind FROM weather_watches;
+DROP TABLE weather_watches;
+ALTER TABLE weather_watches_new RENAME TO weather_watches;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26, 27: _SCHEMA_V27,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
     "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
     "livestream_channel_id": None,
 }
-WATCH_KINDS = ("pictures", "videos", "messages", "all", "voice")
+WATCH_KINDS = ("pictures", "videos", "messages", "voice")   # what a watch can count, in any combination
+
+
+def parse_kinds(kind: str) -> tuple[str, ...]:
+    """The kinds a stored watch counts, in canonical order. Stored as one kind ("messages"), a comma separated set
+    ("messages,voice"), or the older "all" (all four). Raises ValueError when empty or unknown."""
+    parts = WATCH_KINDS if kind == "all" else tuple(p for p in str(kind).split(",") if p)
+    if not parts or any(p not in WATCH_KINDS for p in parts):
+        raise ValueError(f"unknown watch kind {kind!r}")
+    return tuple(k for k in WATCH_KINDS if k in parts)
+
+
+def join_kinds(kinds: Iterable[str]) -> str:
+    """The stored form of a set of kinds: canonical order, and "all" when every kind is ticked."""
+    found = parse_kinds(",".join(kinds))
+    return "all" if len(found) == len(WATCH_KINDS) else ",".join(found)
 
 # Columns /guild commands are allowed to change.
 GUILD_EDITABLE = {
@@ -725,16 +755,14 @@ class Database:
 
     async def add_watch(self, server_id: int, target_id: int, kind: str) -> int:
         """Raises sqlite3.IntegrityError if that channel or category already has this watch."""
-        if kind not in WATCH_KINDS:
-            raise ValueError(f"unknown watch kind {kind}")
+        kind = join_kinds(parse_kinds(kind))
         return await self._run(
             "INSERT INTO weather_watches (server_id, target_id, kind) VALUES (?, ?, ?)", (server_id, target_id, kind)
         )
 
     async def change_watch(self, server_id: int, watch_id: int, kind: str) -> int:
         """Change what a watch counts. Raises sqlite3.IntegrityError if its channel already has that kind."""
-        if kind not in WATCH_KINDS:
-            raise ValueError(f"unknown watch kind {kind}")
+        kind = join_kinds(parse_kinds(kind))
         return await self._count(
             "UPDATE weather_watches SET kind = ? WHERE server_id = ? AND id = ?", (kind, server_id, watch_id)
         )

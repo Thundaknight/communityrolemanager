@@ -23,6 +23,7 @@ from typing import Any, Optional
 import aiohttp
 import discord
 
+from .db import parse_kinds
 from .events import event_zone
 
 log = logging.getLogger("rolebot")
@@ -134,7 +135,8 @@ def degrees(temperature: int) -> str:
 @dataclass
 class WatchCount:
     """One watched channel or category and what it counted yesterday."""
-    kind: str                         # "pictures" (shown as images), "videos", "messages", "voice" or "all"
+    kind: str                         # as stored: one of "pictures" (shown as images), "videos", "messages", "voice",
+                                      # a comma separated set of them, or "all" (every kind)
     target_id: int
     name: str                         # the channel's or category's name
     is_category: bool = False
@@ -145,8 +147,17 @@ class WatchCount:
     voice_people: int = 0
 
     @property
+    def kinds(self) -> tuple[str, ...]:
+        return parse_kinds(self.kind)
+
+    @property
+    def combined(self) -> bool:
+        """Counts more than one kind: shown as one line (or block row set) with a part per kind, like "all"."""
+        return len(self.kinds) > 1
+
+    @property
     def shows_voice(self) -> bool:
-        return self.kind in ("voice", "all") and self.voice_seconds >= 60
+        return "voice" in self.kinds and self.voice_seconds >= 60
 
     @property
     def has_news(self) -> bool:
@@ -211,13 +222,13 @@ ALL_TEXT = {
 
 def watch_line(n: int, watch: WatchCount) -> Line:
     where = f"**{watch.name}**" if watch.is_category else f"<#{watch.target_id}>"
-    if watch.kind == "all":
+    if watch.combined:
         parts = [f"{emoji} **{watch.parts[k]}** {one if watch.parts[k] == 1 else many}"
-                 for k, (emoji, one, many) in ALL_TEXT.items() if watch.parts.get(k)]
+                 for k, (emoji, one, many) in ALL_TEXT.items() if k in watch.kinds and watch.parts.get(k)]
         if watch.shows_voice:
             parts.append(f"🎙️ **{duration(watch.voice_seconds)}** in voice")
         text = f"❄️ {where}: " + " · ".join(parts)
-    elif watch.kind == "voice":
+    elif watch.kinds == ("voice",):
         text = f"🎙️ **{duration(watch.voice_seconds)}** in voice in {where} ({people(watch.voice_people)})"
     elif watch.count:
         emoji, one, many = WATCH_TEXT[watch.kind]
@@ -249,7 +260,7 @@ def category_block(n: int, watches: list[WatchCount]) -> Line:
     Several watches on the same category share one block."""
     counts: dict[str, int] = {}
     for watch in watches:
-        found = watch.parts if watch.kind == "all" else {watch.kind: watch.count}
+        found = watch.parts if watch.combined else {watch.kind: watch.count}
         for kind, value in found.items():
             counts.setdefault(kind, value)
     parts = [f"{emoji} **{counts[k]}** {one if counts[k] == 1 else many}"
@@ -259,7 +270,7 @@ def category_block(n: int, watches: list[WatchCount]) -> Line:
         parts.append(f"🎙️ **{duration(voiced.voice_seconds)}** in voice ({people(voiced.voice_people)})")
     # The busiest channel by messages when a watch counts them, otherwise by whatever the first watch counts
     # (for a voice watch: time in voice).
-    ranked = sorted(watches, key=lambda w: w.kind not in ("messages", "all"))
+    ranked = sorted(watches, key=lambda w: "messages" not in w.kinds)
     busiest = next((w.busiest for w in ranked if w.busiest is not None), None)
     rows = [heading(watches[0].name)] + [INDENT + part for part in parts]   # one indented row per count
     if busiest is not None:
@@ -390,12 +401,16 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
             facts["guild_joins"] = {label: n for label, n in stats.guild_joins}
         elif line.key.startswith("watch"):
             watch = stats.watches[int(line.key.removeprefix("watch")) - 1]
-            if watch.kind == "voice":
+            if watch.kinds == ("voice",):
                 facts[line.key] = {"where": watch.name, "voice_minutes": watch.voice_seconds // 60,
                                    "people_in_voice": watch.voice_people}
-            elif watch.kind == "all":
-                facts[line.key] = {"where": watch.name, "images": watch.parts.get("pictures", 0),
-                                   "videos_and_links": watch.parts.get("videos", 0), "messages": watch.parts.get("messages", 0)}
+            elif watch.combined:
+                facts[line.key] = {"where": watch.name}
+                for kind, label in (("pictures", "images"), ("videos", "videos_and_links"), ("messages", "messages")):
+                    if kind in watch.kinds:
+                        facts[line.key][label] = watch.parts.get(kind, 0)
+                if "voice" in watch.kinds:
+                    facts[line.key].update(voice_minutes=watch.voice_seconds // 60, people_in_voice=watch.voice_people)
             else:
                 facts[line.key] = {"counts": {"pictures": "images posted", "videos": "videos and links shared",
                                               "messages": "messages"}[watch.kind],

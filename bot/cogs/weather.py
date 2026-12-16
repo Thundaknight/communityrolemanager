@@ -43,6 +43,10 @@ def videos_in(message) -> int:
     return len(LINK.findall(message.content or "")) + files
 
 
+# What one message adds to each kind of watch that counts messages (voice is counted from the voice tracker).
+MESSAGE_COUNTS = {"pictures": pictures_in, "videos": videos_in, "messages": lambda message: 1}
+
+
 OBFUSCATED = 1 << 17   # Discord's CHANNEL_OBFUSCATED flag; older discord.py versions don't name it
 
 
@@ -228,12 +232,16 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
                     if reactions and (stats.top_message is None or reactions > stats.top_message[1]):
                         stats.top_message = (message.jump_url, reactions, room.id)
                 for watch in watches:
-                    if watch.kind == "all":
-                        for kind, n in (("pictures", pictures_in(message)), ("videos", videos_in(message)), ("messages", 1)):
+                    if watch.combined:
+                        got = {k: fn(message) for k, fn in MESSAGE_COUNTS.items() if k in watch.kinds}
+                        for kind, n in got.items():
                             watch.parts[kind] = watch.parts.get(kind, 0) + n
-                    if watch.kind == "voice":
+                        # Messages when it counts them (an image or link is a message too), else what it does count
+                        n = got["messages"] if "messages" in got else sum(got.values())
+                    elif watch.kinds == ("voice",):
                         continue   # voice watches count time in voice, added below
-                    n = {"pictures": pictures_in, "videos": videos_in}.get(watch.kind, lambda m: 1)(message)
+                    else:
+                        n = MESSAGE_COUNTS[watch.kind](message)
                     if n:
                         watch.count += n
                         watch.per_channel[room.id] = watch.per_channel.get(room.id, 0) + n
@@ -286,7 +294,7 @@ async def add_voice_time(bot, guild, stats: Stats, start: datetime, end: datetim
             if watch.target_id in ids:
                 watch.voice_seconds += int(seconds)
                 watch_people.setdefault(id(watch), set()).add(stay["user_id"])
-                if watch.kind == "voice":   # its busiest channel is the one with the most time in voice
+                if watch.kinds == ("voice",):   # its busiest channel is the one with the most time in voice
                     watch.per_channel[channel.id] = watch.per_channel.get(channel.id, 0) + int(seconds)
         if ids & excluded or not is_public(channel, roles):
             continue

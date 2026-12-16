@@ -644,6 +644,15 @@ Layout:
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
 
+### 2026-12-16 (weather report: tick what a watch counts)
+- A watched channel or category's **Counts** is now a dropdown of checkboxes (Images, Videos and links, Messages, Voice)
+  instead of a single choice, so a watch can count any mix, e.g. Messages + Voice without Images. The same dropdown is on
+  the Add form and on each row (with **Change**). The report looks the same as before: a watch with one thing ticked shows
+  as it always did; with several ticked it is one line (or one block) listing only the ticked counts, like the old
+  "All" line. "All" is gone from the page: existing "All" watches keep working and show all four boxes ticked.
+- No commands changed (this is web page only). Setup: rebuild only (schema v27 migrates on start; it drops the kind
+  CHECK on `weather_watches` and keeps every watch).
+
 ### 2026-12-12 (weather report: live streams, no roster line)
 - The Weather Report no longer has the "In-game roster changes" line (the daily check still reports roster changes to the
   officer channel). New Discord members and "players officially joined a guild" stay.

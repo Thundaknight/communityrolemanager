@@ -47,6 +47,7 @@ from .level60 import entry_key
 from .cogs.weather import (
     HIDDEN_NAME, hidden_reason, is_category, is_forum, is_hidden, is_thread, is_voice, lookup, parse_ids,
 )
+from .db import WATCH_KINDS, join_kinds, parse_kinds
 from .weather import CONDITIONS, parse_thresholds, thresholds_of
 
 log = logging.getLogger("rolebot")
@@ -194,6 +195,14 @@ form.inline{display:inline}
 :focus-visible{outline:2px solid #fff;outline-offset:2px}
 input.search{width:100%;max-width:320px;min-height:44px;padding:0 16px;margin:4px 0 8px;border-radius:12px;border:1px solid #2c4170;background:#0a1224;color:#e7f0ff;font:15px 'Hanken Grotesk',sans-serif}
 select,input.text{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c4170;background:#0a1224;color:#e7f0ff;font:15px 'Hanken Grotesk',sans-serif;min-width:260px;max-width:100%}
+details.kinds{position:relative;display:inline-block;min-width:260px;max-width:100%}
+details.kinds summary{min-height:44px;padding:0 14px;display:flex;align-items:center;border-radius:10px;border:1px solid #2c4170;background:#0a1224;color:#e7f0ff;font:15px 'Hanken Grotesk',sans-serif;cursor:pointer;list-style:none}
+details.kinds summary::-webkit-details-marker{display:none}
+details.kinds summary::after{content:'▾';margin-left:auto;padding-left:12px}
+details.kinds>div{position:absolute;z-index:5;left:0;right:0;top:48px;padding:6px;border-radius:10px;border:1px solid #2c4170;background:#0a1224;box-shadow:0 8px 24px #0008}
+details.kinds label{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:8px;cursor:pointer}
+details.kinds label:hover{background:#16274a}
+details.kinds input{width:18px;height:18px;accent-color:#7fb4ff}
 nav.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:24px 0}
 nav.tabs a{min-height:44px;padding:0 18px;display:flex;align-items:center;border-radius:12px;color:#9fb2d6;text-decoration:none;font-weight:500;border:1px solid transparent}
 nav.tabs a:hover{color:#fff}
@@ -232,6 +241,17 @@ FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="
 
 # Search box and click-to-sort for every table made by table() below. No libraries.
 JS = """
+document.querySelectorAll('details.kinds').forEach(function(box){
+  var summary = box.querySelector('summary');
+  box.addEventListener('change', function(){
+    var names = Array.prototype.map.call(box.querySelectorAll('input:checked'), function(i){ return i.parentNode.textContent.trim().toLowerCase(); });
+    var text = names.length === 4 ? 'all' : names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0] || 'Pick what to count';
+    summary.textContent = text.charAt(0).toUpperCase() + text.slice(1);
+  });
+});
+document.addEventListener('click', function(ev){
+  document.querySelectorAll('details.kinds[open]').forEach(function(box){ if (!box.contains(ev.target)) box.open = false; });
+});
 document.querySelectorAll('input.search').forEach(function(box){
   box.addEventListener('input', function(){
     var q = box.value.trim().toLowerCase();
@@ -1250,13 +1270,11 @@ class WebApp:
     async def _watch_section(self, server, csrf: str, show_hidden: bool = False) -> str:
         rows = []
         for w in await self.bot.db.list_watches(server.id):
-            options = "".join(f'<option value="{k}"{" selected" if k == w["kind"] else ""}>{e(v)}</option>'
-                              for k, v in WATCH_LABELS.items())
             rows.append(
                 f"<tr><td>{e(describe_target(server, w['target_id']))}</td><td>"
                 f'<form class="inline" method="post" action="/settings/{server.id}/weather/watch/change">'
                 f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{w["id"]}">'
-                f'<select name="kind" aria-label="What to count">{options}</select> <button class="plain">Change</button>'
+                f'{kind_picker(w["kind"])} <button class="plain">Change</button>'
                 "</form></td><td>"
                 f'<form class="inline" method="post" action="/settings/{server.id}/weather/watch/remove">'
                 f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{w["id"]}">'
@@ -1264,19 +1282,18 @@ class WebApp:
             )
         if not rows:
             rows.append('<tr><td colspan="3" class="muted">Nothing watched yet.</td></tr>')
-        kinds = "".join(f'<option value="{k}">{e(v)}</option>' for k, v in WATCH_LABELS.items())
         return (
             "<h2>Watched channels</h2>"
             '<p class="muted">Each gets its own line in the report, named after the channel, thread, forum or category. '
             "A channel or forum includes its threads and posts; a category includes every channel, thread and forum post "
             "in it (ones added later too), and names the most active one. Threads listed here are the open ones; a watch on "
-            "a thread keeps working after it archives. Voice shows time spent in its voice channels (🔊) and how many people; "
-            "All shows images, links, messages and voice.</p>"
+            "a thread keeps working after it archives. Tick any mix of what to count: Voice is time spent in its voice channels "
+            "(🔊) and how many people. One line shows everything ticked.</p>"
             "<table><tr><th>Channel or category</th><th>Counts</th><th></th></tr>" + "".join(rows) + "</table>"
             f'<form method="post" action="/settings/{server.id}/weather/watch">'
             f'<input type="hidden" name="csrf" value="{csrf}">'
             + select("target", target_options(server, show_hidden), None, blank="pick a channel or category")
-            + f' <select name="kind">{kinds}</select> <button>Add</button></form>'
+            + f' {kind_picker(None)} <button>Add</button></form>'
         )
 
     async def _exclude_section(self, server, csrf: str, w, show_hidden: bool = False) -> str:
@@ -1327,22 +1344,20 @@ class WebApp:
             raise web.HTTPFound("/")
         server, member = await self.require_server(request, session)
         form = await self._form(request, session)
-        kind = str(form.get("kind", ""))
         try:
             target = self._target(server, form)
-            if kind not in WATCH_LABELS:
-                raise BotError("Pick what to count.")
+            kind = form_kind(form)
         except BotError as exc:
             raise self._back(server, "weather", str(exc))
         if any(w["target_id"] == target.id and w["kind"] == kind for w in await self.bot.db.list_watches(server.id)):
-            raise self._back(server, "weather", f"{describe_target(server, target.id)} already counts {WATCH_LABELS[kind].lower()}.")
+            raise self._back(server, "weather", f"{describe_target(server, target.id)} already counts {kinds_text(kind)}.")
         try:
             await self.bot.db.add_watch(server.id, target.id, kind)
         except sqlite3.Error:
             log.exception("Weather Report: couldn't save a watch (%s, %s)", target.id, kind)
             raise self._back(server, "weather", "Couldn't save that watch: the database refused it. It has been logged.")
         name = describe_target(server, target.id)
-        await audit(self.bot, server, member, "Weather Report watch added", name, WATCH_LABELS[kind] + VIA)
+        await audit(self.bot, server, member, "Weather Report watch added", name, kinds_title(kind) + VIA)
         warnings = []
         if is_hidden(target):
             warnings.append(f"The bot can't see {name} yet, so it counts nothing until its role is given View Channel "
@@ -1357,7 +1372,7 @@ class WebApp:
                                 "those aren't counted until its role can view them.")
             warnings += [f"I can't read #{c.name}. I need View Channel and Read Message History there."
                          for c in inside if not is_hidden(c) and not readable(c, server.me)]
-        raise self._back(server, "weather", report([f"Watching {name}: {WATCH_LABELS[kind].lower()}."], warnings, server))
+        raise self._back(server, "weather", report([f"Watching {name}: {kinds_text(kind)}."], warnings, server))
 
     async def change_watch(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
@@ -1365,27 +1380,30 @@ class WebApp:
             raise web.HTTPFound("/")
         server, member = await self.require_server(request, session)
         form = await self._form(request, session)
-        watch_id, kind = str(form.get("id", "")), str(form.get("kind", ""))
+        watch_id = str(form.get("id", ""))
         watches = await self.bot.db.list_watches(server.id)
         watch = next((w for w in watches if str(w["id"]) == watch_id), None)
         if watch is None:
             raise self._back(server, "weather", "That watch was removed.")
-        if kind not in WATCH_LABELS:
-            raise self._back(server, "weather", "Pick what to count.")
+        try:
+            kind = form_kind(form)
+        except BotError as exc:
+            raise self._back(server, "weather", str(exc))
         name = describe_target(server, watch["target_id"])
-        if kind == watch["kind"]:
-            raise self._back(server, "weather", f"{name} already counts {WATCH_LABELS[kind].lower()}.")
-        if any(w["target_id"] == watch["target_id"] and w["kind"] == kind for w in watches):
-            raise self._back(server, "weather", f"{name} already has another watch counting {WATCH_LABELS[kind].lower()}. "
+        if kind == join_kinds([watch["kind"]]):
+            raise self._back(server, "weather", f"{name} already counts {kinds_text(kind)}.")
+        if any(w["target_id"] == watch["target_id"] and join_kinds([w["kind"]]) == kind for w in watches):
+            raise self._back(server, "weather", f"{name} already has another watch counting {kinds_text(kind)}. "
                                                 "Remove one of the two instead.")
         try:
             await self.bot.db.change_watch(server.id, watch["id"], kind)
         except sqlite3.Error:
             log.exception("Weather Report: couldn't change watch %s to %s", watch["id"], kind)
             raise self._back(server, "weather", "Couldn't change that watch: the database refused it. It has been logged.")
-        old, new = WATCH_LABELS[watch["kind"]], WATCH_LABELS[kind]
-        await audit(self.bot, server, member, "Weather Report watch changed", name, f"{old} -> {new}{VIA}")
-        raise self._back(server, "weather", f"{name} now counts {new.lower()} (was {old.lower()}).")
+        old, new = kinds_text(watch["kind"]), kinds_text(kind)
+        await audit(self.bot, server, member, "Weather Report watch changed", name,
+                    f"{old.capitalize()} -> {new.capitalize()}{VIA}")
+        raise self._back(server, "weather", f"{name} now counts {new} (was {old}).")
 
     async def remove_watch(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
@@ -1399,8 +1417,8 @@ class WebApp:
             raise self._back(server, "weather", "That watch was already removed.")
         await self.bot.db.remove_watch(server.id, watch["id"])
         name = describe_target(server, watch["target_id"])
-        await audit(self.bot, server, member, "Weather Report watch removed", name, WATCH_LABELS[watch["kind"]] + VIA)
-        raise self._back(server, "weather", f"Stopped watching {name} ({WATCH_LABELS[watch['kind']].lower()}).")
+        await audit(self.bot, server, member, "Weather Report watch removed", name, kinds_title(watch["kind"]) + VIA)
+        raise self._back(server, "weather", f"Stopped watching {name} ({kinds_text(watch['kind'])}).")
 
     async def add_exclude(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)
@@ -1511,8 +1529,38 @@ CHANNEL_LABELS = {"applications_channel_id": "Applications", "welcome_channel_id
                   "officer_channel_id": "Officer"}
 WEATHER_LABELS = {"enabled": "Report", "channel_id": "Report channel", "ai_quips": "AI quips",
                   "thresholds": "Activity thresholds"}
-WATCH_LABELS = {"pictures": "Images", "videos": "Videos and links", "messages": "Messages", "voice": "Voice",
-                "all": "All"}
+WATCH_LABELS = {"pictures": "Images", "videos": "Videos and links", "messages": "Messages", "voice": "Voice"}
+
+
+def kinds_text(kind: str) -> str:
+    """What a watch counts, in words: "images", "messages and voice", "images, messages and voice"; "all" for every kind."""
+    names = [WATCH_LABELS[k].lower() for k in parse_kinds(kind)]
+    if len(names) == len(WATCH_KINDS):
+        return "all"
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def kinds_title(kind: str) -> str:
+    text = kinds_text(kind)
+    return text[:1].upper() + text[1:]
+
+
+def kind_picker(kind: Optional[str]) -> str:
+    """A dropdown of checkboxes (a <details>, so it needs no script to open) for what a watch counts. All the ticked
+    boxes are posted as `kind`. `kind` is the stored value, or None for nothing ticked yet."""
+    ticked = parse_kinds(kind) if kind else ()
+    boxes = "".join(f'<label><input type="checkbox" name="kind" value="{k}"{" checked" if k in ticked else ""}> {e(v)}</label>'
+                    for k, v in WATCH_LABELS.items())
+    shown = kinds_title(kind) if kind else "Pick what to count"
+    return f'<details class="kinds"><summary>{e(shown)}</summary><div>{boxes}</div></details>'
+
+
+def form_kind(form) -> str:
+    """The kinds ticked in a watch form as the stored value. BotError when none are, or one is unknown."""
+    try:
+        return join_kinds(k for value in form.getall("kind", []) for k in parse_kinds(str(value)))
+    except ValueError:
+        raise BotError("Pick what to count.")
 _MENTION = re.compile(r"<(#|@&|@!?)(\d+)>")
 
 
