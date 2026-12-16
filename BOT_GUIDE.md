@@ -650,6 +650,8 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
   the Add form and on each row (with **Change**). The report looks the same as before: a watch with one thing ticked shows
   as it always did; with several ticked it is one line (or one block) listing only the ticked counts, like the old
   "All" line. "All" is gone from the page: existing "All" watches keep working and show all four boxes ticked.
+- The checkbox list opens against the window, so it isn't cut off in the last row of a table (it opens upward when
+  there's no room below).
 - No commands changed (this is web page only). Setup: rebuild only (schema v27 migrates on start; it drops the kind
   CHECK on `weather_watches` and keeps every watch).
 

@@ -199,7 +199,7 @@ details.kinds{position:relative;display:inline-block;min-width:260px;max-width:1
 details.kinds summary{min-height:44px;padding:0 14px;display:flex;align-items:center;border-radius:10px;border:1px solid #2c4170;background:#0a1224;color:#e7f0ff;font:15px 'Hanken Grotesk',sans-serif;cursor:pointer;list-style:none}
 details.kinds summary::-webkit-details-marker{display:none}
 details.kinds summary::after{content:'▾';margin-left:auto;padding-left:12px}
-details.kinds>div{position:absolute;z-index:5;left:0;right:0;top:48px;padding:6px;border-radius:10px;border:1px solid #2c4170;background:#0a1224;box-shadow:0 8px 24px #0008}
+details.kinds>div{position:fixed;z-index:50;box-sizing:border-box;padding:6px;border-radius:10px;border:1px solid #2c4170;background:#0a1224;box-shadow:0 8px 24px #0008}
 details.kinds label{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:8px;cursor:pointer}
 details.kinds label:hover{background:#16274a}
 details.kinds input{width:18px;height:18px;accent-color:#7fb4ff}
@@ -243,12 +243,25 @@ FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="
 JS = """
 document.querySelectorAll('details.kinds').forEach(function(box){
   var summary = box.querySelector('summary');
+  // The list is positioned against the window (the tables clip anything that sticks out), under the box or above it when
+  // there is no room below.
+  box.addEventListener('toggle', function(){
+    if (!box.open) return;
+    var list = box.querySelector('div'), r = summary.getBoundingClientRect();
+    list.style.width = r.width + 'px'; list.style.left = r.left + 'px';
+    var below = window.innerHeight - r.bottom;
+    if (below >= list.offsetHeight + 8 || r.top < list.offsetHeight + 8) { list.style.top = (r.bottom + 4) + 'px'; list.style.bottom = 'auto'; }
+    else { list.style.bottom = (window.innerHeight - r.top + 4) + 'px'; list.style.top = 'auto'; }
+  });
   box.addEventListener('change', function(){
     var names = Array.prototype.map.call(box.querySelectorAll('input:checked'), function(i){ return i.parentNode.textContent.trim().toLowerCase(); });
     var text = names.length === 4 ? 'all' : names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0] || 'Pick what to count';
     summary.textContent = text.charAt(0).toUpperCase() + text.slice(1);
   });
 });
+window.addEventListener('scroll', function(){
+  document.querySelectorAll('details.kinds[open]').forEach(function(box){ box.open = false; });
+}, true);
 document.addEventListener('click', function(ev){
   document.querySelectorAll('details.kinds[open]').forEach(function(box){ if (!box.contains(ev.target)) box.open = false; });
 });
