@@ -18,7 +18,7 @@ import random
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 import aiohttp
 import discord
@@ -189,6 +189,88 @@ class Stats:
     voice_people: int = 0
     voice_busiest: Optional[tuple[int, int]] = None     # (voice channel id, seconds)
     channel_names: dict[int, str] = field(default_factory=dict)              # for Gemini; never mentions
+    promotions: list[tuple[int, str]] = field(default_factory=list)          # (member id, new rank title)
+    emotes: list[str] = field(default_factory=list)                          # the top emotes, most used first
+
+
+# ---- promotions and emotes -----------------------------------------------------------------------
+MAX_PROMOTIONS = 6      # names shown in the Promotions line; the rest become "and N more"
+TOP_EMOTES = 3
+_USER_MENTION = re.compile(r"<@!?(\d+)>")
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_RANK = re.compile(r"\bRank\s+(\d+)\b", re.I)
+
+
+def parse_promotion(text: Any) -> Optional[tuple[int, str]]:
+    """(member id, what to show after the name) from a rank-up bot's embed text, or None when it doesn't look like one.
+    The player is the first @mention. The label is the rank's title when it has one (the first **bold** text on a line
+    that also has a mention), otherwise the rank number from "Rank 23"; None when it has neither."""
+    if not isinstance(text, str):
+        return None
+    mention = _USER_MENTION.search(text)
+    if mention is None:
+        return None
+    title = ""
+    for row in text.splitlines():
+        if _USER_MENTION.search(row) and (bold := _BOLD.search(row)):
+            title = clean(bold.group(1), 40)
+            break
+    if not title and (rank := _RANK.search(text)):
+        title = rank.group(1)
+    return (int(mention.group(1)), title) if title else None
+
+
+VS16 = "\uFE0F"
+_SKIN = "\U0001F3FB-\U0001F3FF"
+# Standard emoji in messages. Symbols that also exist as plain text (✔ ❤ ▶ ™ ...) only count with the emoji
+# marker (U+FE0F) after them, so a typed "→" or "™" is not an emoji; the BMP symbols that are always shown as
+# emoji need no marker.
+_BMP_ALWAYS = ("\u231A\u231B\u23E9-\u23EC\u23F0\u23F3\u25FD\u25FE\u2614\u2615\u2648-\u2653\u267F\u2693\u26A1"
+               "\u26AA\u26AB\u26BD\u26BE\u26C4\u26C5\u26CE\u26D4\u26EA\u26F2\u26F3\u26F5\u26FA\u26FD\u2705"
+               "\u270A\u270B\u2728\u274C\u274E\u2753-\u2755\u2757\u2795-\u2797\u27B0\u27BF\u2B1B\u2B1C"
+               "\u2B50\u2B55")
+_BMP_MARKED = ("\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u2199\u21A9\u21AA\u231A-\u23FF\u24C2\u25AA\u25AB"
+               "\u25B6\u25C0\u25FB-\u25FE\u2600-\u27BF\u2934\u2935\u2B05-\u2B07\u2B1B\u2B1C\u2B50\u2B55"
+               "\u3030\u303D\u3297\u3299")
+_PART = (f"(?:[\U0001F300-\U0001FAFF\U0001F004\U0001F0CF\U0001F170\U0001F171\U0001F17E\U0001F17F\U0001F18E\U0001F191-\U0001F19A][{VS16}{_SKIN}]*|[{_BMP_ALWAYS}][{VS16}]?|[{_BMP_MARKED}]{VS16})")
+EMOJI = re.compile(
+    r"<a?:\w{2,32}:\d{15,21}>"                              # a custom server emoji
+    r"|[\U0001F1E6-\U0001F1FF]{2}"                          # a flag
+    rf"|[0-9#*]{VS16}?\u20E3"                                # a keycap
+    rf"|{_PART}(?:\u200D{_PART})*"                           # one emoji, or several joined (family, profession, ...)
+)
+_CUSTOM_ID = re.compile(r"<a?:\w+:(\d+)>$")
+
+
+def canonical_emote(text: str) -> str:
+    """One spelling per emoji: a lone symbol always carries the emoji marker, so ❄ and ❄️ are the same emote."""
+    return text + VS16 if len(text) == 1 and ord(text) < 0x10000 else text
+
+
+def emotes_in(text: Any) -> list[str]:
+    """Every emoji in a message's text, once per use."""
+    return [canonical_emote(m) for m in EMOJI.findall(text)] if isinstance(text, str) else []
+
+
+def reaction_emote(emoji: Any) -> Optional[str]:
+    """A reaction's emoji in the same spelling as `emotes_in`: a str for a standard emoji, an object with an id and a
+    name for a custom one."""
+    if isinstance(emoji, str):
+        return canonical_emote(emoji) if emoji else None
+    emoji_id, name = getattr(emoji, "id", None), getattr(emoji, "name", None)
+    if emoji_id and name:
+        return f"<{'a' if getattr(emoji, 'animated', False) else ''}:{name}:{emoji_id}>"
+    return None
+
+
+def top_emotes(tally: dict[str, int], known_custom: Iterable[int], limit: int = TOP_EMOTES) -> list[str]:
+    """The most used emotes, most first (a tie goes to the one seen first). A custom emoji only counts when it is one of
+    this server's, since a deleted or foreign one shows up as plain ":name:" text."""
+    known = set(known_custom)
+    ranked = [(emote, n) for emote, n in tally.items()
+              if not (m := _CUSTOM_ID.match(emote)) or int(m.group(1)) in known]
+    ranked.sort(key=lambda item: -item[1])   # stable: the first seen stays first on a tie
+    return [emote for emote, _ in ranked[:limit]]
 
 
 def people(n: int) -> str:
@@ -304,6 +386,12 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
         where = ", ".join(f"{label} {n}" for label, n in stats.guild_joins)
         lines.append(Line("guild_joins", f"🎓 **{total}** {'player' if total == 1 else 'players'} officially joined a guild: "
                                          f"{where}", total))
+    if stats.promotions:
+        shown = stats.promotions[:MAX_PROMOTIONS]
+        text = ", ".join(f"<@{member_id}> > {title}" for member_id, title in shown)
+        if len(stats.promotions) > len(shown):
+            text += f" and {len(stats.promotions) - len(shown)} more"
+        lines.append(Line("promotions", f"🏅 **Promotions:** {text}", len(stats.promotions)))
     if stats.livestreams:
         lines.append(Line("livestreams", f"🔴 **{stats.livestreams}** live {'stream' if stats.livestreams == 1 else 'streams'}",
                           stats.livestreams))
@@ -324,6 +412,8 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
     if stats.busiest:
         channel_id, count = stats.busiest
         lines.append(Line("busiest", f"🔥 <#{channel_id}> was the busiest channel ({plural(count, 'message')})", count))
+    if stats.emotes:
+        lines.append(Line("emotes", f"🎭 **Top Emotes:** {''.join(stats.emotes)}", len(stats.emotes)))
     if stats.top_message:
         url, reactions, channel_id = stats.top_message
         lines.append(Line("top_message", f"🏆 Most reacted message ({plural(reactions, 'reaction')}) in <#{channel_id}>: "
@@ -395,6 +485,8 @@ def facts_for_ai(lines: list[Line], stats: Stats, today: date,
             facts["busiest"] = {"channel": stats.channel_names.get(stats.busiest[0], "a channel"), "messages": stats.busiest[1]}
         elif line.key == "top_message" and stats.top_message:
             facts["top_message"] = {"reactions": stats.top_message[1]}
+        elif line.key == "emotes":
+            continue
         elif line.key == "voice":
             facts["voice"] = {"people": stats.voice_people, "minutes": stats.voice_seconds // 60}
         elif line.key == "guild_joins":

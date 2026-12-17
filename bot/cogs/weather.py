@@ -20,8 +20,8 @@ from discord.ext import commands, tasks
 
 from ..events import daily_time
 from ..weather import (
-    Stats, WatchCount, build_embed, build_lines, builtin_quips, gemini_quips, merge_quips, report_window,
-    thresholds_of, utc_iso,
+    Stats, WatchCount, build_embed, build_lines, builtin_quips, emotes_in, gemini_quips, merge_quips,
+    parse_promotion, reaction_emote, report_window, thresholds_of, top_emotes, utc_iso,
 )
 
 log = logging.getLogger("rolebot")
@@ -205,6 +205,7 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
     roles = await public_roles(bot, guild)
     me = guild.me
     per_channel: dict[int, int] = {}
+    emotes: dict[str, int] = {}
     for room, parent in rooms:
         ids = room_ids(room, parent)
         counted = not (ids & excluded)
@@ -226,6 +227,7 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
                     continue
                 if counted:
                     stats.messages += 1
+                    count_emotes(message, emotes)
                 if public:
                     per_channel[room.id] = per_channel.get(room.id, 0) + 1
                     reactions = sum(r.count for r in message.reactions)
@@ -251,7 +253,46 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
         stats.busiest = max(per_channel.items(), key=lambda item: item[1])
     await add_voice_time(bot, guild, stats, start, end, excluded, roles)
     stats.livestreams = await count_livestreams(guild, settings, start, end)
+    stats.emotes = top_emotes(emotes, (e.id for e in getattr(guild, "emojis", ())))
+    stats.promotions = await read_promotions(guild, settings, start, end)
     return stats
+
+
+def count_emotes(message, tally: dict[str, int]) -> None:
+    """Add every emoji typed in a message, and every reaction on it, to the tally (one per use)."""
+    for emote in emotes_in(message.content):
+        tally[emote] = tally.get(emote, 0) + 1
+    for reaction in message.reactions:
+        emote = reaction_emote(getattr(reaction, "emoji", None))
+        if emote:
+            tally[emote] = tally.get(emote, 0) + reaction.count
+
+
+async def read_promotions(guild: discord.Guild, settings, start: datetime, end: datetime) -> list[tuple[int, str]]:
+    """Who the rank-up bot promoted yesterday, as (member id, new title), in the order they were first promoted. Only
+    messages from the configured bot in the configured channel count. Someone promoted twice shows their latest title;
+    someone who has since left the server is left out. Empty when no bot or channel is set."""
+    keys = settings.keys() if hasattr(settings, "keys") else settings
+    channel_id = settings["rankup_channel_id"] if "rankup_channel_id" in keys else None
+    bot_id = settings["rankup_bot_id"] if "rankup_bot_id" in keys else None
+    if not channel_id or not bot_id:
+        return []
+    channel = lookup(guild, channel_id)
+    if channel is None or is_hidden(channel) or not readable(channel, guild.me):
+        log.warning("Weather Report: the rank-up channel %s is gone or the bot can't read it", channel_id)
+        return []
+    found: dict[int, str] = {}
+    try:
+        async for message in channel.history(limit=None, after=start, before=end):
+            if message.author.id != bot_id:
+                continue
+            for embed in message.embeds:
+                parsed = parse_promotion(embed.description)
+                if parsed:
+                    found[parsed[0]] = parsed[1]
+    except discord.HTTPException as exc:
+        log.warning("Weather Report: couldn't read the rank-up channel: %s", exc)
+    return [(member_id, title) for member_id, title in found.items() if guild.get_member(member_id) is not None]
 
 
 async def count_livestreams(guild: discord.Guild, settings, start: datetime, end: datetime) -> int:

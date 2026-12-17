@@ -23,11 +23,13 @@ Today is **Saturday December 12th 2026**, and here's what happened yesterday!
 🎙️ **12** people spent **9h 40m** in voice
    └ busiest: #voice-lounge (4h 10m)
 🎓 **2** players officially joined a guild: Frostbite (SWGOH) 2
+🏅 **Promotions:** @Joshuamaximus > Tundra Thief, @Frost Forever > 23
 🔴 **1** live stream
 📂 **Glacial Garden**
    └ 📸 **7** images
    └ most active: #snowscapes
 🔥 #general-chat was the busiest channel (80 messages)
+🎭 **Top Emotes:** ❄️😂👌
 🏆 Most reacted message (6 reactions) in #general-chat: jump to it
 
 *<one quip about the day>*
@@ -45,8 +47,10 @@ Footer: `Report for Friday, December 11`
 | 🎙️ **Voice** | How many people spent how long in voice, and the busiest voice channel. Only public voice channels; totals only, never who. |
 | 🎓 **Joined a guild** | Players approved through an application or added with `/players add`, per guild. `/linkname` is not counted. |
 | 🔴 **Live streams** | Only when a **Live stream channel** is set: new messages there yesterday (bots/webhooks count, since stream posts usually come from one). |
+| 🏅 **Promotions** | Only when a **Rank-up channel** and **Rank-up bot user ID** are set: who that bot promoted yesterday, `@player > Title`, or `@player > 23` (the rank number) for ranks without a title. The player is the first @mention in the bot's embed; the title is the first bold text on a line that mentions the player. Someone promoted twice shows their latest rank; members who left are left out; more than 6 become "and N more". |
 | 📸 🎬 💬 🎙️ **Watched channels** | Per-channel / per-category counts you configure (see §4). |
 | 🔥 **Busiest channel** | Public channel (or thread) with the most messages. |
+| 🎭 **Top Emotes** | The three most used emoji, most to least, no counts. Emoji typed in people's messages plus reactions, one per use, in the overall-count channels; bots ignored; standard emoji and this server's custom emoji only (a typed ✔ or ™ without the emoji marker isn't one). Ties go to the first seen. Never sent to Gemini. |
 | 🏆 **Most reacted** | Public message with the most reactions, with a jump link. Earliest wins a tie. |
 
 The old "in-game roster changes" line was removed on 2026-12-12; the daily roster check still reports roster changes to each guild's officer channel.
@@ -182,6 +186,7 @@ Every change is written to the audit log, marked "(via the web page)".
 | **On / off** | Needs a report channel before it can be on. |
 | **Report channel** | Where the daily post goes. |
 | **Live stream channel** | Optional; adds the 🔴 line. |
+| **Rank-up channel** + **Rank-up bot user ID** | Optional; both needed for the 🏅 Promotions line (DB schema v28). |
 | **AI quips** | On/off. Needs `GEMINI_API_KEY` to have any effect. |
 | **Activity thresholds** | Four rising whole numbers, default `25,100,300,750`. |
 | **Send a test report now** | Posts yesterday's report to the **audit log channel** (not the report channel), footer marked "test, posted on request". If nothing happened yesterday, it posts a short note saying there would be no post. Needs an audit channel set under the Server tab. |
@@ -223,6 +228,7 @@ The tab's other siblings: **Server** (audit channel, stats channel, admin role),
 ## 10. History (short)
 
 - **2026-12-10/11:** first build, web Settings page, watches (channels/categories), voice tracking, threads/forums, `___hidden___` handling, Polar Night redesign + Audit log tab.
+- **2026-12-17:** Promotions and Top Emotes lines; rank-up channel and bot ID settings (DB schema v28).
 - **2026-12-12:** roster-changes line removed; Live stream channel added (DB schema v26).
 - Roster check moved from 9:00 to 8:00 Pacific so the daily check finishes before the 8:30 post.
 

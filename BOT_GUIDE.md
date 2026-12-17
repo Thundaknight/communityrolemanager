@@ -462,8 +462,10 @@ up on the [web page](#officer-web-page) under **Settings → Weather Report**, a
 | 👋 New members | People (not bots) who joined the Discord server and are still in it. |
 | 🎓 Joined a guild | Players approved through an application or added with `/players add`, per guild. `/linkname` isn't counted (those players already had the role). |
 | 🔴 Live streams | Only shown when a **Live stream channel** is set (Settings → Weather Report): the number of new messages posted there yesterday, bots and webhooks included, one per stream. |
+| 🏅 Promotions | Only shown when a **Rank-up channel** and **Rank-up bot user ID** are set (Settings → Weather Report): who the other rank-up bot (Icecrest) promoted yesterday, e.g. `🏅 Promotions: @Joshuamaximus > Tundra Thief, @Frost Forever > 23`. The player is the first @mention in the bot's embed; after the `>` comes the rank's title (the first bold text on the line that mentions the player), or the rank number ("is now Rank 23") for ranks without a title. Only that bot's messages in that channel count. Someone promoted twice shows their latest rank; members who have left are left out; after 6 names the rest become "and N more". |
 | 📸 🎬 💬 Watched channels | A channel, a thread, a forum or a whole category, counting **images** (image files), **videos and links** (any link, plus video files), **messages**, **voice** (time in voice and how many people), or **all** of them. A channel gets one line, e.g. "🎬 **2** videos shared in #music-and-videos". A category gets a small block: its name (decorative bars like ═══ are left out), one indented row for each count, and its most active channel if one clearly leads, e.g. "📂 **Glacial Garden**" / "└ 📸 **7** images" / "└ 💬 **40** messages" / "└ most active: #snowscapes". Several watches on one category share its block. A channel or forum includes its threads and posts, and a category every channel, thread and forum post in it (ones added later too). A watched channel whose busiest spot was one of its threads adds "(most active: Raids)"; a category's "most active" can be a thread. Parts with nothing are left out. Watches are counted even in private or left-out channels. |
 | 🔥 Busiest channel | The public channel with the most messages. |
+| 🎭 Top Emotes | The three emoji used most yesterday, most to least, with no counts: `🎭 Top Emotes: ❄️😂👌`. Counts emoji typed in people's messages and emoji reactions on them, one per use, in the channels the overall count covers (bot messages are ignored, so the bot's own ❄️ doesn't count). Standard emoji and **this server's** custom emoji count; a typed ✔ or ™ without the emoji marker doesn't. A tie goes to the emoji seen first. Gemini is never told the emoji. |
 | 🏆 Most reacted | The public message with the most reactions, with a jump link (the earliest wins a tie). |
 
 - A line with nothing to report is left out; on a day with nothing at all, nothing is posted.
@@ -512,7 +514,7 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
 - **Settings** (link next to each server's name), in tabs:
   - **Server:** audit log channel, stats channel and admin role (as `/config`; only members with Manage
     Server can change the admin role).
-  - **Weather Report:** on/off, report channel, **Live stream channel**, AI quips on/off, the activity thresholds, **Send a test
+  - **Weather Report:** on/off, report channel, **Live stream channel**, the **Rank-up channel** and **Rank-up bot user ID** (for the Promotions line), AI quips on/off, the activity thresholds, **Send a test
     report now**, the **watched channels** (add a channel or category and what to count: Images, Videos and links, Messages, Voice or All; change what a watch counts with its dropdown and **Change**; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
   - **Welcome:** pick a guild to see a preview of its welcome message, edit it, reset it to the standard wording or
@@ -645,6 +647,17 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-17 (weather report: Promotions and Top Emotes)
+- The Weather Report gets two new lines. **🏅 Promotions** lists who the rank-up bot promoted yesterday (`Name > Title`, or
+  `Name > 23` for ranks without a title). **🎭 Top Emotes** shows the three most used emoji, most to least, with no counts
+  (typed in messages plus reactions; standard emoji and this server's custom emoji).
+- New settings under **Settings → Weather Report → Promotions**: the **Rank-up channel** and the **Rank-up bot user ID**
+  (right-click the bot, Copy User ID). The Promotions line needs both. The bot reads that channel's history at post time;
+  nothing new is stored about messages.
+- Setup: `git pull` + `docker compose -p frostgate up -d --build` (adds two columns to the `weather` table by itself).
+  No `.env` changes and no new Discord intents (Message Content is already on). Then fill in the two settings.
+- No slash commands changed.
 
 ### 2026-12-17 (web page: Welcome tab)
 - New **Welcome** tab under Settings, with a subtab for each guild. It shows a Discord-style preview of the guild's

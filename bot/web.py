@@ -382,6 +382,7 @@ class WebApp:
             web.post("/settings/{sid}/server", self.save_server),
             web.post("/settings/{sid}/weather", self.save_weather),
             web.post("/settings/{sid}/weather/livestream", self.save_livestream),
+            web.post("/settings/{sid}/weather/rankups", self.save_rankups),
             web.post("/settings/{sid}/weather/test", self.test_weather),
             web.post("/settings/{sid}/weather/watch", self.add_watch),
             web.post("/settings/{sid}/weather/watch/change", self.change_watch),
@@ -1145,6 +1146,16 @@ class WebApp:
                     "live stream. The report only has a live stream line when a channel is set.",
                     select("channel", channels, w["livestream_channel_id"], blank="not set"))
             + "<button>Save</button></form>"
+            + "<h2>Promotions</h2>"
+            + f'<form method="post" action="/settings/{server.id}/weather/rankups" class="settings">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            + field("Rank-up channel", "Where the rank-up bot announces promotions. Yesterday's announcements there "
+                    "become a Promotions line (member → new rank title).",
+                    select("channel", channels, w["rankup_channel_id"], blank="not set"))
+            + field("Rank-up bot user ID", "The bot's Discord user ID (right-click it, Copy User ID). Only its messages "
+                    "count. The line needs both this and the channel.",
+                    f'<input name="bot_id" value="{e(str(w["rankup_bot_id"] or ""))}" class="text" inputmode="numeric">')
+            + "<button>Save</button></form>"
             + await self._watch_section(server, csrf, show_hidden)
             + await self._exclude_section(server, csrf, w, show_hidden)
         )
@@ -1394,6 +1405,39 @@ class WebApp:
         await audit(self.bot, server, member, "Weather Report live stream channel set",
                     (channel.mention if channel else "cleared") + VIA)
         raise self._back(server, "weather", f"Live stream channel: {'#' + channel.name if channel else 'not set'}.")
+
+    async def save_rankups(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        try:
+            channel = self._channel_or_none(server, form, "channel")
+        except BotError as exc:
+            raise self._back(server, "weather", str(exc))
+        raw = (form.get("bot_id") or "").strip()
+        if raw and not (raw.isascii() and raw.isdigit() and 15 <= len(raw) <= 20):
+            raise self._back(server, "weather", "The bot's user ID is a number of 17 to 19 digits. Nothing was saved.")
+        bot_id = int(raw) if raw else None
+        who = server.get_member(bot_id) if bot_id else None
+        if who is not None and not who.bot:
+            raise self._back(server, "weather", f"{who.display_name} isn't a bot. Nothing was saved.")
+        w = await self.bot.db.get_weather(server.id)
+        new = {"rankup_channel_id": channel.id if channel else None, "rankup_bot_id": bot_id}
+        changed = {k: v for k, v in new.items() if w.get(k) != v}
+        if not changed:
+            raise self._back(server, "weather", "Nothing changed.")
+        await self.bot.db.set_weather(server.id, **changed)
+        bot_text = (who.display_name if who is not None else str(bot_id)) if bot_id else "not set"
+        summary = f"Rank-up channel: {'#' + channel.name if channel else 'not set'}\nRank-up bot: {bot_text}"
+        await audit(self.bot, server, member, "Weather Report rank-up bot changed", "", summary + VIA)
+        notes = ["Saved.", *summary.split("\n")]
+        if channel is None or bot_id is None:
+            notes.append("The Promotions line stays off until both are set.")
+        elif who is None:
+            notes.append("That ID isn't a member of this server, so I couldn't check it is the bot.")
+        raise self._back(server, "weather", "\n".join(notes))
 
     async def save_weather(self, request: web.Request) -> web.StreamResponse:
         session = self.session(request)

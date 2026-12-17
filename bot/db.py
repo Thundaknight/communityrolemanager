@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -472,15 +472,22 @@ DROP TABLE weather_watches;
 ALTER TABLE weather_watches_new RENAME TO weather_watches;
 """
 
+# v28: the rank-up bot the Weather Report reads promotions from: `weather.rankup_bot_id` (its user id) and
+# `weather.rankup_channel_id` (where it posts). The Promotions line needs both.
+_SCHEMA_V28 = """
+ALTER TABLE weather ADD COLUMN rankup_bot_id INTEGER;
+ALTER TABLE weather ADD COLUMN rankup_channel_id INTEGER;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26, 27: _SCHEMA_V27,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26, 27: _SCHEMA_V27, 28: _SCHEMA_V28,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
     "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
-    "livestream_channel_id": None,
+    "livestream_channel_id": None, "rankup_bot_id": None, "rankup_channel_id": None,
 }
 WATCH_KINDS = ("pictures", "videos", "messages", "voice")   # what a watch can count, in any combination
 

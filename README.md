@@ -234,7 +234,7 @@ panel), each guild's welcome message (with a preview) and the Weather Report, an
 
 Every morning at 8:30 Pacific the bot posts yesterday as a snowy weather report: new members, guild joins,
 live streams (new messages in the live stream channel, if you set one), images, videos or messages in the channels and
-categories you watch (e.g. the Glacial Garden), the busiest channel and the most reacted message. Turn it on under the web page's Settings → Weather Report. Set
+categories you watch (e.g. the Glacial Garden), the busiest channel, the top three emoji and the most reacted message (and, if you set the rank-up bot and channel, who got promoted). Turn it on under the web page's Settings → Weather Report. Set
 `GEMINI_API_KEY` in `.env` for fresh quips each day. See [Weather Report](BOT_GUIDE.md#weather-report).
 
 ## Commands

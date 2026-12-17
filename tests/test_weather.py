@@ -1003,3 +1003,91 @@ def test_blank_line_before_the_watched_channels():
     quips = {"opener": "Hi", "summary": "s", "signoff": "bye"}
     text = weather.build_embed(lines, quips, date(2026, 12, 16), date(2026, 12, 15)).description
     assert "live streams\n\n📂 **Hall**\n📂 **Garden**\n🔥 busiest" in text
+
+
+# ---- promotions and top emotes -----------------------------------------------------------------------------
+TITLED = ("❄️ Ding!\n<@111> is now Rank 4 in The Arctic Academy.\n📜 By frosty decree, <@111> has earned the title of "
+          "**Tundra Thief**!\n*But the meme vault remains sealed until you reach **Shiver Sentinel**.*")
+UNTITLED = "❄️ Ding!\n<@222> is now Rank 23 in The Arctic Academy.\nThe Academy doors creak open to deeper knowledge."
+
+
+def test_promotions_are_read_from_rank_up_embeds():
+    assert weather.parse_promotion(TITLED) == (111, "Tundra Thief")          # the title, not the later bold text
+    assert weather.parse_promotion(UNTITLED) == (222, "23")                  # no title: the rank number
+    assert weather.parse_promotion("Ding! <@5> got something") is None       # neither title nor rank
+    assert weather.parse_promotion("Rank 4 **Thing**") is None               # nobody mentioned
+    assert weather.parse_promotion(None) is None
+    stats = weather.Stats(promotions=[(111, "Tundra Thief"), (222, "23")])
+    assert weather.build_lines(stats)[0].text == "🏅 **Promotions:** <@111> > Tundra Thief, <@222> > 23"
+    many = weather.Stats(promotions=[(i, "2") for i in range(1, 9)])
+    assert weather.build_lines(many)[0].text.endswith("<@6> > 2 and 2 more")
+
+
+def test_top_emotes_count_text_and_reactions():
+    text = "❄️ hi 😂😂 → ™ ✔ <:poggers:123456789012345678> 👍🏽 ❤️‍🔥 🇨🇦 1️⃣ ✨"
+    assert weather.emotes_in(text) == ["❄️", "😂", "😂", "<:poggers:123456789012345678>", "👍🏽", "❤️\u200d🔥", "🇨🇦",
+                                       "1️⃣", "✨️"]
+    from bot.cogs.weather import count_emotes
+    custom = SimpleNamespace(id=123456789012345678, name="poggers", animated=False)
+    message = SimpleNamespace(content="😂 ❄ ❄️", reactions=[SimpleNamespace(emoji="👌", count=3),
+                                                             SimpleNamespace(emoji=custom, count=2),
+                                                             SimpleNamespace(count=9)])           # no emoji: ignored
+    tally = {}
+    count_emotes(message, tally)
+    assert tally == {"😂": 1, "❄️": 1, "👌": 3, "<:poggers:123456789012345678>": 2}
+    tally.update({"❄️": 5, "😂": 5})
+    assert weather.top_emotes(tally, [123456789012345678]) == ["😂", "❄️", "👌"]      # a tie: first seen wins
+    assert weather.top_emotes(tally, []) == ["😂", "❄️", "👌"] and "<:poggers" not in "".join(weather.top_emotes(tally, []))
+    assert weather.top_emotes({"😂": 1}, []) == ["😂"]
+    assert weather.build_lines(weather.Stats(emotes=["❄️", "😂", "👌"]))[0].text == "🎭 **Top Emotes:** ❄️😂👌"
+
+
+def test_gemini_is_not_told_the_emotes():
+    stats = weather.Stats(messages=5, emotes=["❄️"], promotions=[(1, "Tundra Thief")])
+    facts = weather.facts_for_ai(weather.build_lines(stats), stats, datetime.date(2026, 12, 11))["facts"]
+    assert "emotes" not in facts and facts["promotions"] == 1 
+
+
+def test_read_promotions_only_takes_the_rank_up_bot():
+    from bot.cogs.weather import read_promotions
+
+    def post(author, text, when=YESTERDAY):
+        return SimpleNamespace(author=SimpleNamespace(id=author, bot=True), created_at=when,
+                               embeds=[SimpleNamespace(description=text)] if text else [])
+
+    async def go():
+        env = await weather_env().start()
+        g = env.guild
+        g.members = {}
+        g.get_member = lambda i: object() if i in (111, 222) else None          # 333 has left
+        Text(g, 900, "rank-ups", messages=[
+            post(42, TITLED), post(42, UNTITLED), post(43, UNTITLED.replace("222", "111")),   # 43: another bot
+            post(42, UNTITLED.replace("222", "333")), post(42, TITLED.replace("Tundra Thief", "Frost Sage")),
+            post(42, None), post(42, UNTITLED, when=NOW),                                       # no embed; today
+        ])
+        _, start, end = weather.report_window(NOW)
+        off = {"rankup_channel_id": None, "rankup_bot_id": 42}
+        assert await read_promotions(g, off, start, end) == []                   # needs a channel and a bot
+        on = {"rankup_channel_id": 900, "rankup_bot_id": 42}
+        assert await read_promotions(g, on, start, end) == [(111, "Frost Sage"), (222, "23")]
+    run(go())
+
+
+def test_settings_save_rankups():
+    async def go():
+        env, row, g, server = await settings_world()
+        client, csrf = await logged_in(env, env.admin.id)
+        url = f"/settings/{SERVER}/weather/rankups"
+        r = await client.post(url, data={"csrf": csrf, "channel": "601", "bot_id": "12ab"})
+        assert "17 to 19 digits" in await r.text() and (await env.db.get_weather(SERVER))["rankup_bot_id"] is None
+        r = await client.post(url, data={"csrf": csrf, "channel": "601", "bot_id": ""})
+        assert "stays off until both are set" in await r.text()
+        r = await client.post(url, data={"csrf": csrf, "channel": "601", "bot_id": "1234567890123456789"})
+        text = await r.text()
+        assert "Saved." in text and "Rank-up channel: #glacial-garden" in text
+        w = await env.db.get_weather(SERVER)
+        assert (w["rankup_channel_id"], w["rankup_bot_id"]) == (601, 1234567890123456789)
+        r = await client.post(url, data={"csrf": csrf, "channel": "601", "bot_id": "1234567890123456789"})
+        assert "Nothing changed." in await r.text()
+        await client.close()
+    run(go())
