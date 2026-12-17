@@ -13,6 +13,7 @@ from ..checkers import CheckError, LinkMismatch, get_checker, get_roster
 from ..common import (
     DEFAULT_WELCOME,
     UNKNOWN_LEVEL,
+    WELCOME_MAX_LENGTH,
     WELCOME_PLACEHOLDERS,
     LEVEL_LABEL,
     BotError,
@@ -165,7 +166,7 @@ class WelcomeModal(discord.ui.Modal):
             style=discord.TextStyle.paragraph,
             default=guild_row["welcome_message"] or DEFAULT_WELCOME,
             required=False,
-            max_length=1500,
+            max_length=WELCOME_MAX_LENGTH,
         )
         self.add_item(
             discord.ui.Label(

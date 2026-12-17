@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("rolebot")
 
 DEFAULT_WELCOME = "Welcome {member} to **{guild}**! In-game name: {ingame_name}"
+WELCOME_MAX_LENGTH = 1500   # the Discord pop-up's limit; the web editor uses the same
 
 LEVEL_LABEL = {"officer": "Officer", "officer_plus": "Officer+"}
 

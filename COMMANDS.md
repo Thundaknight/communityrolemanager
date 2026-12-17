@@ -3,7 +3,7 @@
 Every slash command and button the bot has. This file is the single command reference: update it
 whenever a command is added, removed, renamed, or its options, permissions or behaviour change.
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-17_
 
 **Who** column: see [Permissions](BOT_GUIDE.md#permissions) in the bot guide for what Admin,
 Officer and Officer+ mean.
@@ -124,8 +124,8 @@ export. See [Rank ladder](BOT_GUIDE.md#rank-ladder-wow-forever) in the guide for
 Bot admins and server administrators can also run the Saturday update (GuildOS upload, preview, Apply) and
 mark WoW: Forever characters inactive on the [officer web page](BOT_GUIDE.md#officer-web-page), which also
 shows every guild's roster with search and sorting. Its **Settings** tabs do the same as `/config auditlog`,
-`/config statschannel`, `/config adminrole`, `/guild roles`, `/guild channels` and `/guild panel` (moving a
-panel deletes the old one), and hold the [Weather Report](BOT_GUIDE.md#weather-report) options, which have no
+`/config statschannel`, `/config adminrole`, `/guild roles`, `/guild channels`, `/guild panel` (moving a
+panel deletes the old one) and `/guild welcome` (its **Welcome** tab adds a preview, reset and test send), and hold the [Weather Report](BOT_GUIDE.md#weather-report) options, which have no
 slash command.
 
 ### Buttons (not slash commands)

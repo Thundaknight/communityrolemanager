@@ -515,6 +515,8 @@ port 8094. It only starts when `WEB_BASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLI
   - **Weather Report:** on/off, report channel, **Live stream channel**, AI quips on/off, the activity thresholds, **Send a test
     report now**, the **watched channels** (add a channel or category and what to count: Images, Videos and links, Messages, Voice or All; change what a watch counts with its dropdown and **Change**; or remove one), and
     the **exclude list** (shows what is always left out; add or remove other channels or categories).
+  - **Welcome:** pick a guild to see a preview of its welcome message, edit it, reset it to the standard wording or
+    send a test copy to the audit log channel (same message and limit as `/guild welcome`).
   - **Guilds:** pick a guild, then its member, officer, Officer+ and initiate roles and its applications,
     welcome, officer and Join/Leave panel channels. Saving follows the same rules as `/guild roles` and
     `/guild channels`: a new role is moved onto everyone holding the old one, officer roles can't be the
@@ -643,6 +645,16 @@ Layout:
 
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
+
+### 2026-12-17 (web page: Welcome tab)
+- New **Welcome** tab under Settings, with a subtab for each guild. It shows a Discord-style preview of the guild's
+  saved welcome message (sample values: you for `{member}`, "ExamplePlayer", level 42) and lets you edit it: the
+  placeholder list, a character counter (limit 1500, as in the pop-up), **Save**, **Reset to standard wording** (shown
+  once a guild has its own message) and **Send a test welcome**, which posts the saved message in the audit log channel,
+  never the welcome channel. The preview shows the saved message and refreshes on Save. Saving an empty box or the standard
+  wording resets it. Changes are audit-logged "(via the web page)", the same as `/guild welcome`. A note appears when the
+  guild has no welcome channel.
+- No new commands, no `.env` values; rebuild only (`git pull` + `docker compose -p frostgate up -d --build`).
 
 ### 2026-12-16 (weather report: tick what a watch counts)
 - A watched channel or category's **Counts** is now a dropdown of checkboxes (Images, Videos and links, Messages, Voice)

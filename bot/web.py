@@ -39,7 +39,7 @@ from .cogs.guilds import (
 )
 from .cogs.ladder import LadderData, owner_of, preview, sync_ladder_roles
 from .checkers import normalize_name
-from .common import BotError, audit, guild_display, is_admin
+from .common import DEFAULT_WELCOME, WELCOME_MAX_LENGTH, WELCOME_PLACEHOLDERS, UNKNOWN_LEVEL, BotError, audit, guild_display, is_admin, render_welcome
 from .events import event_zone
 from .guildos import MAX_BYTES, ImportError_, parse_roster
 from .ladder import RANK_NAMES, in_week, rank_name, week_start
@@ -230,6 +230,11 @@ a.card:hover{border-color:#7ff2d2;color:#e7f0ff} a.card strong{display:block;fon
 .help::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:max-content;max-width:280px;padding:10px 12px;border-radius:10px;background:#0a1224;border:1px solid #2c4170;color:#e7f0ff;font:400 13px/1.4 'Hanken Grotesk',sans-serif;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.45);opacity:0;visibility:hidden;transition:opacity .12s;z-index:20;pointer-events:none}
 .help:hover::after,.help:focus::after{opacity:1;visibility:visible}
 .pair{display:inline-flex;align-items:center;gap:8px}
+.discord-preview{background:#313338;color:#dbdee1;border-radius:10px;padding:16px 18px;font:16px/1.4 'Hanken Grotesk',system-ui,sans-serif;white-space:normal;overflow-wrap:anywhere}
+.discord-preview .mention{background:rgba(88,101,242,.3);color:#c9cdfb;border-radius:4px;padding:0 3px}
+.discord-preview code{background:#1e1f22;color:#dbdee1;padding:1px 5px}
+textarea.msg{width:100%;box-sizing:border-box;min-height:160px;padding:12px 14px;border-radius:10px;border:1px solid #2c4170;background:#0a1224;color:#e7f0ff;font:15px/1.5 'Hanken Grotesk',sans-serif;resize:vertical}
+ul.placeholders{margin:8px 0;padding-left:20px}
 .pager{display:flex;gap:12px;align-items:center;margin:0 0 28px}
 .filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:0 0 16px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -374,6 +379,9 @@ class WebApp:
             web.post("/settings/{sid}/weather/exclude", self.add_exclude),
             web.post("/settings/{sid}/weather/exclude/remove", self.remove_exclude),
             web.post("/settings/{sid}/guild/{gid}", self.save_guild),
+            web.post("/settings/{sid}/welcome/{gid}", self.save_welcome),
+            web.post("/settings/{sid}/welcome/{gid}/reset", self.reset_welcome),
+            web.post("/settings/{sid}/welcome/{gid}/test", self.test_welcome),
         ])
         self.runner: Optional[web.AppRunner] = None
 
@@ -990,7 +998,7 @@ class WebApp:
             f' <span class="muted">({hidden_count})</span></label> <noscript><button class="plain">Apply</button></noscript></form>'
         )
         parts = ['<div class="crumb"><a href="/">Guilds</a> / Settings</div>',
-                 f"<h1>Settings: {e(getattr(server, 'name', str(server.id)))}</h1>", "" if tab == "audit" else toggle,
+                 f"<h1>Settings: {e(getattr(server, 'name', str(server.id)))}</h1>", "" if tab in ("audit", "welcome") else toggle,
                  '<nav class="tabs">']
         for key, label in SETTINGS_TABS.items():
             parts.append(f'<a href="/settings/{server.id}?tab={key}" class="{"active" if key == tab else ""}">{e(label)}</a>')
@@ -1004,6 +1012,8 @@ class WebApp:
             parts.append(await self._weather_tab(server, csrf, show_hidden))
         elif tab == "audit":
             parts.append(await self._audit_tab(server, request))
+        elif tab == "welcome":
+            parts.append(await self._welcome_tab(server, member, csrf, request.query.get("guild", "")))
         else:
             parts.append(await self._guilds_tab(server, csrf, request.query.get("guild", ""), show_hidden))
         response = self._page("Settings", "".join(parts), session, "settings")
@@ -1128,6 +1138,122 @@ class WebApp:
             + await self._watch_section(server, csrf, show_hidden)
             + await self._exclude_section(server, csrf, w, show_hidden)
         )
+
+    async def _welcome_tab(self, server, member, csrf: str, wanted: str) -> str:
+        """One subtab per guild: a preview of the saved welcome message and an editor for it."""
+        rows = await self.bot.db.list_guilds(server.id)
+        if not rows:
+            return '<p class="muted">No guilds set up yet (<code>/guild add</code>).</p>'
+        row = next((r for r in rows if str(r["id"]) == wanted), rows[0])
+        row = await self.bot.db.get_guild_by_id(row["id"])
+        picker = "".join(
+            f'<a href="/settings/{server.id}?tab=welcome&guild={r["id"]}" class="{"active" if r["id"] == row["id"] else ""}">'
+            f'{e(guild_display(r))}</a>' for r in rows
+        )
+        saved = row["welcome_message"]
+        channel = server.get_channel(row["welcome_channel_id"]) if row["welcome_channel_id"] else None
+        if channel is not None:
+            where = f"Posted in <strong>#{e(channel.name)}</strong> when a player is approved."
+        else:
+            where = ('<span class="tag warn">No welcome channel</span> Nothing is posted when a player is approved. '
+                     "Set one on the Guilds tab.")
+        placeholders = "".join(f"<li><code>{e(name)}</code> {e(meaning)}</li>" for name, meaning in WELCOME_PLACEHOLDERS)
+        base = f"/settings/{server.id}/welcome/{row['id']}"
+        hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
+        reset = (f'<form method="post" action="{base}/reset" style="display:inline">{hidden}'
+                 '<button class="plain">Reset to standard wording</button></form> ') if saved else ""
+        return (
+            f'<nav class="tabs sub">{picker}</nav>'
+            f"<h2>Preview</h2><p class=\"muted\">{where} "
+            + ("This guild uses its own message." if saved else "This guild uses the standard wording.") + "</p>"
+            f'<div class="discord-preview">{welcome_preview(server, row, saved, member)}</div>'
+            f'<p class="muted">Sample values: you for <code>{{member}}</code>, "ExamplePlayer", level 42. '
+            "Mentions of @everyone and roles don't ping anyone. Shows the saved message; save to refresh it.</p>"
+            f'<form method="post" action="{base}" class="settings">{hidden}<h2>Edit message</h2>'
+            f'<ul class="placeholders">{placeholders}</ul>'
+            f'<p class="muted">{e(UNKNOWN_LEVEL)} is shown for <code>{{level}}</code> when the roster check can\'t find the player. '
+            "Discord formatting works: <code>**bold**</code>, <code>*italic*</code>, <code>__underline__</code>.</p>"
+            f'<textarea name="message" class="msg" rows="7" maxlength="{WELCOME_MAX_LENGTH}" '
+            f'oninput="document.getElementById(\'wcount\').textContent=this.value.length">'
+            f"{e(saved or DEFAULT_WELCOME)}</textarea>"
+            f'<p class="muted"><span id="wcount">{len(saved or DEFAULT_WELCOME)}</span> / {WELCOME_MAX_LENGTH} characters. '
+            "Saving an empty box, or the standard wording, resets it.</p>"
+            "<button>Save</button></form>"
+            f'<div style="margin-top:14px">{reset}'
+            f'<form method="post" action="{base}/test" style="display:inline">{hidden}'
+            '<button class="plain">Send a test welcome</button></form> '
+            '<span class="muted">Posts the saved message in the audit log channel, not the welcome channel.</span></div>'
+        )
+
+    async def _welcome_row(self, request: web.Request, server):
+        try:
+            gid = int(request.match_info["gid"])
+        except ValueError:
+            raise web.HTTPNotFound()
+        row = await self.bot.db.get_guild_by_id(gid)
+        if row is None or row["server_id"] != server.id:
+            raise web.HTTPNotFound()
+        return row
+
+    async def save_welcome(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        form = await self._form(request, session)
+        row = await self._welcome_row(request, server)
+        back = {"guild": row["id"]}
+        text = str(form.get("message", "")).replace("\r\n", "\n").replace("\r", "\n").strip()   # browsers send CRLF
+        if len(text) > WELCOME_MAX_LENGTH:
+            raise self._back(server, "welcome", f"That message is {len(text)} characters; the limit is "
+                             f"{WELCOME_MAX_LENGTH}. Nothing was saved.", **back)
+        new = None if not text or text == DEFAULT_WELCOME else text
+        if new == row["welcome_message"]:
+            raise self._back(server, "welcome", "Nothing changed.", **back)
+        await self.bot.db.update_guild(row["id"], welcome_message=new)
+        await audit(self.bot, server, member, "Welcome message changed" if new else "Welcome message reset",
+                    guild_display(row), (new or "") + VIA)
+        raise self._back(server, "welcome", f"Welcome message saved for {guild_display(row)}." if new
+                         else f"Welcome message reset to the standard wording for {guild_display(row)}.", **back)
+
+    async def reset_welcome(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        await self._form(request, session)
+        row = await self._welcome_row(request, server)
+        back = {"guild": row["id"]}
+        if row["welcome_message"] is None:
+            raise self._back(server, "welcome", "Already using the standard wording.", **back)
+        await self.bot.db.update_guild(row["id"], welcome_message=None)
+        await audit(self.bot, server, member, "Welcome message reset", guild_display(row), VIA.strip())
+        raise self._back(server, "welcome", f"Welcome message reset to the standard wording for {guild_display(row)}.", **back)
+
+    async def test_welcome(self, request: web.Request) -> web.StreamResponse:
+        session = self.session(request)
+        if session is None:
+            raise web.HTTPFound("/")
+        server, member = await self.require_server(request, session)
+        await self._form(request, session)
+        row = await self._welcome_row(request, server)
+        back = {"guild": row["id"]}
+        channel_id = (await self.bot.db.get_settings(server.id))["audit_channel_id"]
+        channel = server.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            raise self._back(server, "welcome", "Set an audit log channel on the Server tab first; the test is posted there.", **back)
+        problem = post_problem(channel, server.me)
+        if problem:
+            raise self._back(server, "welcome", plain(problem, server), **back)
+        text = render_welcome(row["welcome_message"], member=member.mention, ingame_name="ExamplePlayer",
+                              guild=row["name"], game=row["game_name"], level=42)
+        try:
+            await channel.send(f"**Test welcome for {guild_display(row)}** (requested on the web page by {member.mention}; "
+                               f"nothing was sent to the welcome channel)\n\n{text}",
+                               allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as exc:
+            raise self._back(server, "welcome", f"Discord refused the test post: {exc}", **back)
+        raise self._back(server, "welcome", f"Test welcome posted in #{channel.name}.", **back)
 
     async def _guilds_tab(self, server, csrf: str, wanted: str, show_hidden: bool = False) -> str:
         rows = await self.bot.db.list_guilds(server.id)
@@ -1533,7 +1659,7 @@ class WebApp:
 
 # ---- settings page helpers -----------------------------------------------------------------------
 HIDDEN_COOKIE = "fg_show_hidden"
-SETTINGS_TABS = {"server": "Server", "weather": "Weather Report", "guilds": "Guilds", "audit": "Audit log"}
+SETTINGS_TABS = {"server": "Server", "weather": "Weather Report", "guilds": "Guilds", "welcome": "Welcome", "audit": "Audit log"}
 AUDIT_PAGE_SIZE = 50
 VIA = "\n(via the web page)"
 ROLE_LABELS = {"member_role_id": "Member role", "officer_role_id": "Officer role",
@@ -1685,6 +1811,44 @@ def channel_options(server, show_hidden: bool = False) -> list[tuple[int, str]]:
 def role_options(server) -> list[tuple[int, str]]:
     roles = [r for r in getattr(server, "roles", []) if not r.is_default() and not r.managed]
     return [(r.id, f"@{r.name}") for r in sorted(roles, key=lambda r: r.position, reverse=True)]
+
+
+_ESC_MENTION = re.compile(r"&lt;(#|@&amp;|@!?)(\d+)&gt;")
+
+
+def discord_markdown(text: str, server=None) -> str:
+    """Discord-style text as safe HTML: bold, italic, underline, code, mentions as names, line breaks.
+    Everything is escaped first; only the tags added here reach the page."""
+    stash: list[str] = []
+
+    def keep(markup: str) -> str:
+        stash.append(markup)
+        return f"\x00{len(stash) - 1}\x00"
+
+    def mention(m) -> str:
+        kind, ident = m.group(1), int(m.group(2))
+        obj = None
+        if server is not None:
+            obj = server.get_channel(ident) if kind == "#" else server.get_role(ident) if kind == "@&amp;" else server.get_member(ident)
+        label = ("#" if kind == "#" else "@") + (getattr(obj, "display_name", None) or getattr(obj, "name", None) or str(ident))
+        return keep(f'<span class="mention">{e(label)}</span>')
+
+    out = e(text.replace("\x00", ""), quote=False)
+    out = re.sub(r"`([^`\n]+)`", lambda m: keep(f"<code>{m[1]}</code>"), out)
+    out = _ESC_MENTION.sub(mention, out)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", out, flags=re.S)
+    out = re.sub(r"__(.+?)__", r"<u>\1</u>", out, flags=re.S)
+    out = re.sub(r"(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])", r"<em>\1</em>", out)
+    out = re.sub(r"(?<!\w)_(?![\s_])(.+?)(?<![\s_])_(?!\w)", r"<em>\1</em>", out)
+    out = out.replace("\n", "<br>")
+    return re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m[1])], out)
+
+
+def welcome_preview(server, row, message: Optional[str], member) -> str:
+    """The welcome message as the bot would post it, with sample values."""
+    text = render_welcome(message, member=f"<@{member.id}>", ingame_name="ExamplePlayer", guild=row["name"],
+                          game=row["game_name"], level=42)
+    return discord_markdown(text, server)
 
 
 def select(name: str, options: list[tuple[int, str]], current: Optional[int], blank: Optional[str] = None) -> str:
