@@ -235,8 +235,18 @@ a.card:hover{border-color:#7ff2d2;color:#e7f0ff} a.card strong{display:block;fon
 .discord-preview code{background:#1e1f22;color:#dbdee1;padding:1px 5px}
 textarea.msg{width:100%;box-sizing:border-box;min-height:160px;padding:12px 14px;border-radius:10px;border:1px solid #2c4170;background:#0a1224;color:#e7f0ff;font:15px/1.5 'Hanken Grotesk',sans-serif;resize:vertical}
 ul.placeholders{margin:8px 0;padding-left:20px}
+.welcome-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start} .welcome-grid>*{min-width:0}
+.pcard{background:#111c36;border:1px solid #223357;border-radius:18px;padding:8px 28px 24px} .pcard h2{margin-top:28px}
+.welcome-buttons{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-top:18px} .welcome-buttons form{margin:0}
+.welcome-buttons .reset-form{margin-left:auto;display:flex;align-items:center;gap:10px}
+button.danger{background:#d92d3f;color:#fff;border-color:#ff6b7a} button.danger:hover{background:#f03e50;color:#fff}
+.danger-note{color:#ff9aa6;font-size:13px}
+@media(max-width:900px){.welcome-grid{grid-template-columns:1fr} .welcome-buttons .reset-form{margin-left:0}}
 .pager{display:flex;gap:12px;align-items:center;margin:0 0 28px}
 .filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:0 0 16px}
+/* Wide screens (16:9 monitors): use the width instead of a 1120px column; smaller screens keep the narrower layout. */
+@media (min-width:1280px){header,main{max-width:min(1840px,96vw)}}
+@media (min-width:1280px){.welcome-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)} textarea.msg{min-height:260px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media (max-width:640px){main,header{padding-left:16px;padding-right:16px} .field{grid-template-columns:1fr} h1{font-size:34px} th,td{padding:10px 12px}}
 """
@@ -1160,29 +1170,38 @@ class WebApp:
         placeholders = "".join(f"<li><code>{e(name)}</code> {e(meaning)}</li>" for name, meaning in WELCOME_PLACEHOLDERS)
         base = f"/settings/{server.id}/welcome/{row['id']}"
         hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
-        reset = (f'<form method="post" action="{base}/reset" style="display:inline">{hidden}'
-                 '<button class="plain">Reset to standard wording</button></form> ') if saved else ""
+        reset = (
+            f'<form method="post" action="{base}/reset" class="reset-form" onsubmit="return confirm('
+            "'Reset to the standard wording?\\n\\nThis permanently deletes this guild\\'s custom welcome message "
+            "and cannot be undone from here. Anyone approved from now on gets the standard wording instead.')\">"
+            f'{hidden}<button class="danger">Reset to standard wording</button>'
+            '<span class="danger-note">Deletes this guild\'s custom message.</span></form>'
+        ) if saved else ""
         return (
             f'<nav class="tabs sub">{picker}</nav>'
-            f"<h2>Preview</h2><p class=\"muted\">{where} "
-            + ("This guild uses its own message." if saved else "This guild uses the standard wording.") + "</p>"
-            f'<div class="discord-preview">{welcome_preview(server, row, saved, member)}</div>'
-            f'<p class="muted">Sample values: you for <code>{{member}}</code>, "ExamplePlayer", level 42. '
-            "Mentions of @everyone and roles don't ping anyone. Shows the saved message; save to refresh it.</p>"
-            f'<form method="post" action="{base}" class="settings">{hidden}<h2>Edit message</h2>'
+            '<div class="welcome-grid">'
+            f'<form method="post" action="{base}" class="settings" id="welcome-form">{hidden}<h2>Edit message</h2>'
             f'<ul class="placeholders">{placeholders}</ul>'
             f'<p class="muted">{e(UNKNOWN_LEVEL)} is shown for <code>{{level}}</code> when the roster check can\'t find the player. '
             "Discord formatting works: <code>**bold**</code>, <code>*italic*</code>, <code>__underline__</code>.</p>"
-            f'<textarea name="message" class="msg" rows="7" maxlength="{WELCOME_MAX_LENGTH}" '
+            f'<textarea name="message" class="msg" rows="9" maxlength="{WELCOME_MAX_LENGTH}" '
             f'oninput="document.getElementById(\'wcount\').textContent=this.value.length">'
             f"{e(saved or DEFAULT_WELCOME)}</textarea>"
             f'<p class="muted"><span id="wcount">{len(saved or DEFAULT_WELCOME)}</span> / {WELCOME_MAX_LENGTH} characters. '
-            "Saving an empty box, or the standard wording, resets it.</p>"
-            "<button>Save</button></form>"
-            f'<div style="margin-top:14px">{reset}'
+            "Saving an empty box, or the standard wording, resets it.</p></form>"
+            '<div class="pcard"><h2>Preview</h2>'
+            f'<p class="muted">{where} '
+            + ("This guild uses its own message." if saved else "This guild uses the standard wording.") + "</p>"
+            f'<div class="discord-preview">{welcome_preview(server, row, saved, member)}</div>'
+            f'<p class="muted">Sample values: you for <code>{{member}}</code>, "ExamplePlayer", level 42. '
+            "Mentions of @everyone and roles don't ping anyone. Shows the saved message; save to refresh it.</p></div>"
+            "</div>"
+            '<div class="welcome-buttons">'
+            '<button form="welcome-form">Save</button>'
             f'<form method="post" action="{base}/test" style="display:inline">{hidden}'
-            '<button class="plain">Send a test welcome</button></form> '
-            '<span class="muted">Posts the saved message in the audit log channel, not the welcome channel.</span></div>'
+            '<button class="plain">Send a test welcome</button></form>'
+            '<span class="muted">Test posts the saved message in the audit log channel, not the welcome channel.</span>'
+            f"{reset}</div>"
         )
 
     async def _welcome_row(self, request: web.Request, server):

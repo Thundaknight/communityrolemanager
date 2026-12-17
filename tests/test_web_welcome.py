@@ -77,3 +77,29 @@ def test_welcome_tab_preview_edit_reset_and_test_send():
             assert (await client.post(f"/settings/{SERVER}/welcome/{other}{path}", data={"csrf": csrf, "message": "x"})).status == 404
         await client.close()
     run(go())
+
+
+def test_welcome_tab_layout_and_reset_warning():
+    async def go():
+        env, row, g, server = await settings_world()
+        client, csrf = await logged_in(env, env.admin.id)
+        base = f"/settings/{SERVER}/welcome/{row['id']}"
+        text = await (await client.get(f"/settings/{SERVER}?tab=welcome")).text()
+        assert "welcome-grid" in text and text.index("Edit message") < text.index(">Preview<")   # editor left, preview right
+        assert 'button form="welcome-form"' in text and "danger" not in text.split("</style>")[-1]  # no reset on the default
+        await client.post(base, data={"csrf": csrf, "message": "Custom {member}"})
+        text = (await (await client.get(f"/settings/{SERVER}?tab=welcome")).text()).split("</style>")[-1]
+        assert 'class="danger">Reset to standard wording' in text and "cannot be undone" in text and "confirm(" in text
+        await client.close()
+    run(go())
+
+
+def test_wide_screen_layout_css():
+    async def go():
+        env, row, g, server = await settings_world()
+        client, csrf = await logged_in(env, env.admin.id)
+        text = await (await client.get(f"/settings/{SERVER}?tab=welcome")).text()
+        assert "@media (min-width:1280px){header,main{max-width:min(1840px,96vw)}}" in text
+        assert "@media(max-width:900px){.welcome-grid{grid-template-columns:1fr}" in text      # stacks when narrow
+        await client.close()
+    run(go())

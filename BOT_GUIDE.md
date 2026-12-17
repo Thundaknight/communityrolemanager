@@ -654,6 +654,10 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
   never the welcome channel. The preview shows the saved message and refreshes on Save. Saving an empty box or the standard
   wording resets it. Changes are audit-logged "(via the web page)", the same as `/guild welcome`. A note appears when the
   guild has no welcome channel.
+- The editor and the preview sit side by side (stacked on narrow screens), with the buttons underneath. **Reset to standard 
+  wording** is a red button that asks for confirmation first, since it permanently deletes the guild's custom message.
+- The whole web page now uses the width of wide screens (16:9 monitors, from 1280px up, to 1840px) and falls back to the
+  narrower layout on smaller ones.
 - No new commands, no `.env` values; rebuild only (`git pull` + `docker compose -p frostgate up -d --build`).
 
 ### 2026-12-16 (weather report: tick what a watch counts)
