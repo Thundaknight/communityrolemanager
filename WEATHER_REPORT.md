@@ -71,6 +71,7 @@ The busier the day, the **warmer** it reads. Activity units = messages + (second
 
 - Within a band the temperature slides from its low to its high as the count climbs. Thaw tops out at +5 °C at **twice** the last threshold.
 - 0 activity reads −35 °C.
+- **Change from the day before:** the reading shows how much warmer or colder it is than the previous day's report, e.g. `-8°C, Crisp (+3° from the day before)` (or `(same as the day before)`). The bot saves each real report's temperature and the day it covered; the comparison only appears when the saved one is for the day before. So it is missing on the first report, after a day with no report, and in test reports (which compare but never save). DB schema v29.
 - The four thresholds (`25,100,300,750`) are editable on the Weather Report tab. They must be whole numbers, start at 1 or more, and rise strictly. Bad values fall back to the defaults.
 
 ---
@@ -228,7 +229,7 @@ The tab's other siblings: **Server** (audit channel, stats channel, admin role),
 ## 10. History (short)
 
 - **2026-12-10/11:** first build, web Settings page, watches (channels/categories), voice tracking, threads/forums, `___hidden___` handling, Polar Night redesign + Audit log tab.
-- **2026-12-17:** Promotions and Top Emotes lines; rank-up channel and bot ID settings (DB schema v28).
+- **2026-12-17:** temperature shows the change from the day before (DB schema v29); Promotions and Top Emotes lines; rank-up channel and bot ID settings (DB schema v28).
 - **2026-12-12:** roster-changes line removed; Live stream channel added (DB schema v26).
 - Roster check moved from 9:00 to 8:00 Pacific so the daily check finishes before the 8:30 post.
 

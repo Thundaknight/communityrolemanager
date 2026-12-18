@@ -1051,8 +1051,8 @@ def test_gemini_is_not_told_the_emotes():
 def test_read_promotions_only_takes_the_rank_up_bot():
     from bot.cogs.weather import read_promotions
 
-    def post(author, text, when=YESTERDAY):
-        return SimpleNamespace(author=SimpleNamespace(id=author, bot=True), created_at=when,
+    def post(author, text, when=YESTERDAY, app=None):
+        return SimpleNamespace(author=SimpleNamespace(id=author, bot=True), created_at=when, application_id=app,
                                embeds=[SimpleNamespace(description=text)] if text else [])
 
     async def go():
@@ -1062,14 +1062,17 @@ def test_read_promotions_only_takes_the_rank_up_bot():
         g.get_member = lambda i: object() if i in (111, 222) else None          # 333 has left
         Text(g, 900, "rank-ups", messages=[
             post(42, TITLED), post(42, UNTITLED), post(43, UNTITLED.replace("222", "111")),   # 43: another bot
-            post(42, UNTITLED.replace("222", "333")), post(42, TITLED.replace("Tundra Thief", "Frost Sage")),
+            post(99, UNTITLED.replace("222", "333"), app=42),   # user id 99, application id 42: still the bot
+            post(42, TITLED.replace("Tundra Thief", "Frost Sage")),
             post(42, None), post(42, UNTITLED, when=NOW),                                       # no embed; today
         ])
         _, start, end = weather.report_window(NOW)
         off = {"rankup_channel_id": None, "rankup_bot_id": 42}
-        assert await read_promotions(g, off, start, end) == []                   # needs a channel and a bot
+        assert await read_promotions(g, off, start, end) == ([], "")                   # needs a channel and a bot
         on = {"rankup_channel_id": 900, "rankup_bot_id": 42}
-        assert await read_promotions(g, on, start, end) == [(111, "Frost Sage"), (222, "23")]
+        people, note = await read_promotions(g, on, start, end)
+        assert people == [(111, "Frost Sage"), (222, "23")]
+        assert "6 messages" in note and "5 from the rank-up bot" in note and "3 promotions read, 2 shown" in note
     run(go())
 
 
@@ -1089,5 +1092,71 @@ def test_settings_save_rankups():
         assert (w["rankup_channel_id"], w["rankup_bot_id"]) == (601, 1234567890123456789)
         r = await client.post(url, data={"csrf": csrf, "channel": "601", "bot_id": "1234567890123456789"})
         assert "Nothing changed." in await r.text()
+        await client.close()
+    run(go())
+
+
+# ---- change from the day before ----------------------------------------------------------------------------
+def test_temperature_change_text():
+    assert weather.change_text(-8, None) == ""
+    assert weather.change_text(-5, -8) == " (+3° from the day before)"
+    assert weather.change_text(-12, -8) == " (-4° from the day before)"
+    assert weather.change_text(-8, -8) == " (same as the day before)"
+    stats = weather.Stats(messages=120)
+    assert weather.day_temperature(stats) == -14 and weather.day_temperature(weather.Stats()) is None
+    assert weather.build_lines(stats, previous=-20)[0].text.startswith("🌨️ **-14°C, Crisp** (+6° from the day before): 120")
+    assert weather.build_lines(stats)[0].text.startswith("🌨️ **-14°C, Crisp**: 120")
+
+
+def test_report_compares_with_the_last_real_report_only():
+    from bot.cogs.weather import make_report
+
+    async def go():
+        env, g, server, general = await report_world()
+        server.id = SERVER
+
+        async def report(test=False):
+            embed = await make_report(env.bot, server, await env.db.get_weather(SERVER), now=NOW, test=test)
+            return embed.description
+
+        assert "from the day before" not in await report()                 # nothing saved yet
+        w = await env.db.get_weather(SERVER)
+        assert w["last_temp_date"] == "2026-12-10" and isinstance(w["last_temp"], int)   # yesterday's date and temperature
+        await env.db.set_weather(SERVER, last_temp=-30, last_temp_date="2026-12-09")     # the day before yesterday
+        text = await report(test=True)
+        assert "from the day before)" in text and "(+" in text
+        assert (await env.db.get_weather(SERVER))["last_temp_date"] == "2026-12-09"      # a test report saves nothing
+        await env.db.set_weather(SERVER, last_temp_date="2026-12-07")                     # an older one: no comparison
+        assert "from the day before" not in await report(test=True)
+    run(go())
+
+
+def test_logo_is_the_bots_avatar():
+    async def go():
+        env = await weather_env().start()
+        calls = []
+
+        class Avatar:
+            key = "abc"
+
+            def with_format(self, f): return self
+            def with_size(self, s): return self
+
+            async def read(self):
+                calls.append(1)
+                return b"\x89PNG-bytes"
+        env.bot.user = SimpleNamespace(display_avatar=Avatar())
+        app = WebApp(env.bot, WebConfig("http://test", "1", "x", SECRET))
+        client = TestClient(TestServer(app.app))
+        await client.start_server()
+        r = await client.get("/logo.png")
+        assert r.status == 200 and r.content_type == "image/png" and await r.read() == b"\x89PNG-bytes"
+        await client.get("/logo.png")
+        assert len(calls) == 1                                       # kept until the avatar changes
+        page = web.page("T", "x").text
+        assert 'rel="icon" href="/logo.png"' in page and '<img class="logo" src="/logo.png"' in page
+        env.bot.user = SimpleNamespace(display_avatar=None)
+        app._logo = (None, b"")
+        assert (await client.get("/logo.png")).status == 404
         await client.close()
     run(go())

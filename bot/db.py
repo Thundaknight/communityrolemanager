@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import aiosqlite
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 CHECKERS = ("none", "stfc", "swgoh", "wowforever", "eve")
 
@@ -479,15 +479,23 @@ ALTER TABLE weather ADD COLUMN rankup_bot_id INTEGER;
 ALTER TABLE weather ADD COLUMN rankup_channel_id INTEGER;
 """
 
+# v29: the temperature of the last real Weather Report and the day it covered, so the next one can say how much warmer or
+# colder it is than the day before.
+_SCHEMA_V29 = """
+ALTER TABLE weather ADD COLUMN last_temp INTEGER;
+ALTER TABLE weather ADD COLUMN last_temp_date TEXT;
+"""
+
 MIGRATIONS = {
     1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4,
     5: _SCHEMA_V5, 6: _SCHEMA_V6, 7: _SCHEMA_V7, 8: _SCHEMA_V8, 9: _SCHEMA_V9, 10: _SCHEMA_V10, 11: _SCHEMA_V11, 12: _SCHEMA_V12, 13: _SCHEMA_V13, 14: _SCHEMA_V14,
-    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26, 27: _SCHEMA_V27, 28: _SCHEMA_V28,
+    15: _SCHEMA_V15, 16: _SCHEMA_V16, 17: _SCHEMA_V17, 18: _SCHEMA_V18, 19: _SCHEMA_V19, 20: _SCHEMA_V20, 21: _SCHEMA_V21, 22: _SCHEMA_V22, 23: _SCHEMA_V23, 24: _SCHEMA_V24, 25: _SCHEMA_V25, 26: _SCHEMA_V26, 27: _SCHEMA_V27, 28: _SCHEMA_V28, 29: _SCHEMA_V29,
 }
 
 WEATHER_DEFAULTS: dict[str, Any] = {
     "enabled": 0, "channel_id": None, "ai_quips": 1, "thresholds": "25,100,300,750", "excluded": "[]",
     "livestream_channel_id": None, "rankup_bot_id": None, "rankup_channel_id": None,
+    "last_temp": None, "last_temp_date": None,
 }
 WATCH_KINDS = ("pictures", "videos", "messages", "voice")   # what a watch can count, in any combination
 

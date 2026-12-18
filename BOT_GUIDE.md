@@ -648,7 +648,13 @@ Layout:
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
 
-### 2026-12-17 (weather report: Promotions and Top Emotes)
+### 2026-12-17 (web page: bot avatar as the logo)
+- The web page uses the bot's own Discord profile picture as the browser-tab icon and as a round logo left of "Frostgate" in
+  the header. It is fetched from Discord (`/logo.png`, no login needed) and kept until the avatar changes, so changing the
+  bot's picture in the developer portal updates the site by itself (a browser may cache it for up to an hour). If the picture
+  can't be fetched, the logo is simply left out. No setup; rebuild to get it.
+
+### 2026-12-17 (weather report: Promotions, Top Emotes, change from the day before)
 - The Weather Report gets two new lines. **🏅 Promotions** lists who the rank-up bot promoted yesterday (`Name > Title`, or
   `Name > 23` for ranks without a title). **🎭 Top Emotes** shows the three most used emoji, most to least, with no counts
   (typed in messages plus reactions; standard emoji and this server's custom emoji).
@@ -657,6 +663,13 @@ or changed commands, and any setup steps (new `.env` values, rebuild needed, Dis
   nothing new is stored about messages.
 - Setup: `git pull` + `docker compose -p frostgate up -d --build` (adds two columns to the `weather` table by itself).
   No `.env` changes and no new Discord intents (Message Content is already on). Then fill in the two settings.
+- The temperature now shows the change from the previous report, e.g. `-8°C, Crisp (+3° from the day before)`. The bot saves each
+  real report's temperature; the comparison is left out when there is none for the day before (the first report, a skipped day)
+  and test reports never save one. Rebuild adds the two columns by itself.
+- The **Rank-up bot user ID** field also accepts the bot's application ID: a message counts when either its author's ID or its
+  application ID matches (they are usually the same number, but not always).
+- **Send a test report now** also says what the rank-up read found (messages on that day, how many were from the bot, promotions
+  read), and the same line goes to the bot's log. Remember the report covers **yesterday**, so a test run shows the day before today.
 - No slash commands changed.
 
 ### 2026-12-17 (web page: Welcome tab)

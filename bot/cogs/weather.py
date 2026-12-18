@@ -20,7 +20,7 @@ from discord.ext import commands, tasks
 
 from ..events import daily_time
 from ..weather import (
-    Stats, WatchCount, build_embed, build_lines, builtin_quips, emotes_in, gemini_quips, merge_quips,
+    Stats, WatchCount, build_embed, day_temperature, build_lines, builtin_quips, emotes_in, gemini_quips, merge_quips,
     parse_promotion, reaction_emote, report_window, thresholds_of, top_emotes, utc_iso,
 )
 
@@ -254,7 +254,7 @@ async def gather(bot, guild: discord.Guild, settings, start: datetime, end: date
     await add_voice_time(bot, guild, stats, start, end, excluded, roles)
     stats.livestreams = await count_livestreams(guild, settings, start, end)
     stats.emotes = top_emotes(emotes, (e.id for e in getattr(guild, "emojis", ())))
-    stats.promotions = await read_promotions(guild, settings, start, end)
+    stats.promotions, stats.rankup_note = await read_promotions(guild, settings, start, end)
     return stats
 
 
@@ -268,31 +268,40 @@ def count_emotes(message, tally: dict[str, int]) -> None:
             tally[emote] = tally.get(emote, 0) + reaction.count
 
 
-async def read_promotions(guild: discord.Guild, settings, start: datetime, end: datetime) -> list[tuple[int, str]]:
-    """Who the rank-up bot promoted yesterday, as (member id, new title), in the order they were first promoted. Only
-    messages from the configured bot in the configured channel count. Someone promoted twice shows their latest title;
-    someone who has since left the server is left out. Empty when no bot or channel is set."""
-    keys = settings.keys() if hasattr(settings, "keys") else settings
-    channel_id = settings["rankup_channel_id"] if "rankup_channel_id" in keys else None
-    bot_id = settings["rankup_bot_id"] if "rankup_bot_id" in keys else None
+async def read_promotions(guild: discord.Guild, settings, start: datetime, end: datetime
+                          ) -> tuple[list[tuple[int, str]], str]:
+    """(who the rank-up bot promoted yesterday as (member id, label), a note on what was found). Only messages from the
+    configured bot in the configured channel count. Someone promoted twice shows their latest rank; someone who has
+    since left the server is left out. The note ("" when no bot or channel is set) says why a result is empty."""
+    channel_id = settings.get("rankup_channel_id")
+    bot_id = settings.get("rankup_bot_id")
     if not channel_id or not bot_id:
-        return []
+        return [], ""
     channel = lookup(guild, channel_id)
     if channel is None or is_hidden(channel) or not readable(channel, guild.me):
         log.warning("Weather Report: the rank-up channel %s is gone or the bot can't read it", channel_id)
-        return []
+        return [], "Rank-up channel: I can't find or read it."
     found: dict[int, str] = {}
+    seen = from_bot = embeds = 0
     try:
         async for message in channel.history(limit=None, after=start, before=end):
-            if message.author.id != bot_id:
+            seen += 1
+            # The bot's user id, or its application id (usually the same number, but not always).
+            if bot_id not in (message.author.id, getattr(message, "application_id", None)):
                 continue
+            from_bot += 1
             for embed in message.embeds:
+                embeds += 1
                 parsed = parse_promotion(embed.description)
                 if parsed:
                     found[parsed[0]] = parsed[1]
     except discord.HTTPException as exc:
         log.warning("Weather Report: couldn't read the rank-up channel: %s", exc)
-    return [(member_id, title) for member_id, title in found.items() if guild.get_member(member_id) is not None]
+    people = [(member_id, label) for member_id, label in found.items() if guild.get_member(member_id) is not None]
+    note = (f"Rank-up channel: {seen} messages on {start:%b} {start.day}, {from_bot} from the rank-up bot "
+            f"({embeds} embeds), {len(found)} promotions read, {len(people)} shown.")
+    log.info("Weather Report: %s", note)
+    return people, note
 
 
 async def count_livestreams(guild: discord.Guild, settings, start: datetime, end: datetime) -> int:
@@ -351,15 +360,22 @@ async def add_voice_time(bot, guild, stats: Stats, start: datetime, end: datetim
         stats.voice_busiest = (channel_id, int(seconds))
 
 
-async def make_report(bot, guild: discord.Guild, settings, now: Optional[datetime] = None, test: bool = False
-                      ) -> Optional[discord.Embed]:
+async def make_report(bot, guild: discord.Guild, settings, now: Optional[datetime] = None, test: bool = False,
+                      notes: Optional[list] = None) -> Optional[discord.Embed]:
     """Yesterday's report for a server, or None when there is nothing to report."""
     yesterday, start, end = report_window(now)
     thresholds = thresholds_of(settings)
     stats = await gather(bot, guild, settings, start, end)
-    lines = build_lines(stats, thresholds)
+    if notes is not None and stats.rankup_note:
+        notes.append(stats.rankup_note)
+    day_before = (yesterday - timedelta(days=1)).isoformat()
+    previous = settings.get("last_temp") if settings.get("last_temp_date") == day_before else None
+    lines = build_lines(stats, thresholds, previous)
     if not lines:
         return None
+    temp = day_temperature(stats, thresholds)
+    if temp is not None and not test:
+        await bot.db.set_weather(guild.id, last_temp=temp, last_temp_date=yesterday.isoformat())
     today = end.date()
     quips = builtin_quips(lines, today)
     if settings["ai_quips"]:
@@ -418,15 +434,17 @@ class WeatherReport(commands.Cog):
         if not test:
             cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=30)
             await self.bot.db.prune_voice(utc_iso(cutoff))   # stays are only needed for a day's report
-        embed = await make_report(self.bot, guild, settings, now=now, test=test)
+        notes: list[str] = []
+        embed = await make_report(self.bot, guild, settings, now=now, test=test, notes=notes)
+        extra = ("\n" + "\n".join(notes)) if test and notes else ""
         if embed is None:
             if test:
                 await channel.send("Weather Report test: nothing happened yesterday, so there would be no post today.",
                                    allowed_mentions=discord.AllowedMentions.none())
-                return f"Nothing to report for yesterday. A note was posted in #{channel.name}."
+                return f"Nothing to report for yesterday. A note was posted in #{channel.name}.{extra}"
             return "Nothing to report for yesterday."
         await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        return f"Posted the report in #{channel.name}."
+        return f"Posted the report in #{channel.name}.{extra}"
 
 
 async def setup(bot):

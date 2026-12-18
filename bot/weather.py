@@ -191,6 +191,7 @@ class Stats:
     channel_names: dict[int, str] = field(default_factory=dict)              # for Gemini; never mentions
     promotions: list[tuple[int, str]] = field(default_factory=list)          # (member id, new rank title)
     emotes: list[str] = field(default_factory=list)                          # the top emotes, most used first
+    rankup_note: str = ""                                                    # what the rank-up read found, for the test report
 
 
 # ---- promotions and emotes -----------------------------------------------------------------------
@@ -360,8 +361,25 @@ def category_block(n: int, watches: list[WatchCount]) -> Line:
     return Line(f"watch{n}", "\n".join(rows), sum(counts.values()))
 
 
-def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> list[Line]:
-    """The report's lines, in order. Anything with nothing to report is left out."""
+def day_temperature(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) -> Optional[int]:
+    """The day's temperature in °C, or None on a day with no activity reading."""
+    if not (stats.messages or stats.voice_seconds >= 60):
+        return None
+    return reading(activity_units(stats.messages, stats.voice_seconds), thresholds)[0]
+
+
+def change_text(temp: int, previous: Optional[int]) -> str:
+    """" (+3° from the day before)", or "" when there is no previous temperature to compare with."""
+    if previous is None:
+        return ""
+    delta = temp - previous
+    return " (same as the day before)" if delta == 0 else f" ({delta:+d}° from the day before)"
+
+
+def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS, previous: Optional[int] = None
+                ) -> list[Line]:
+    """The report's lines, in order. Anything with nothing to report is left out. `previous` is the day before's
+    temperature, when known."""
     lines: list[Line] = []
     units = activity_units(stats.messages, stats.voice_seconds)
     if stats.messages or stats.voice_seconds >= 60:
@@ -369,7 +387,7 @@ def build_lines(stats: Stats, thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS) 
         what = " and ".join(x for x in (
             plural(stats.messages, "message") if stats.messages else "",
             f"{duration(stats.voice_seconds)} in voice" if stats.voice_seconds >= 60 else "") if x)
-        lines.append(Line("activity", f"{emoji} **{degrees(temp)}, {condition}**: {what} across the Academy",
+        lines.append(Line("activity", f"{emoji} **{degrees(temp)}, {condition}**{change_text(temp, previous)}: {what} across the Academy",
                           band_of(units, thresholds)))
     if stats.new_members:
         lines.append(Line("new_members", f"👋 **{stats.new_members}** new {'member' if stats.new_members == 1 else 'members'} "

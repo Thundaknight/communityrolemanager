@@ -168,9 +168,10 @@ body::after{content:"";position:absolute;left:0;right:0;top:200px;height:240px;p
 header,main{position:relative;z-index:1;max-width:1120px;margin:0 auto}
 header{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;padding:26px 32px}
 header nav{display:flex;gap:8px}
+header .logo{width:36px;height:36px;border-radius:50%;object-fit:cover}
 header nav a{min-height:44px;padding:0 12px;display:flex;align-items:center;color:#9fb2d6;text-decoration:none;font-weight:500;box-shadow:inset 0 -2px transparent}
 header nav a:hover{color:#fff} header nav a.on{color:#fff;box-shadow:inset 0 -2px #7ff2d2}
-header>a{font:600 22px 'Sora',system-ui,sans-serif;letter-spacing:.02em;color:#e7f0ff;text-decoration:none}
+header>a{display:flex;align-items:center;gap:12px;font:600 22px 'Sora',system-ui,sans-serif;letter-spacing:.02em;color:#e7f0ff;text-decoration:none}
 main{padding:12px 32px 72px}
 a{color:#7ff2d2} a:hover{color:#fff}
 h1{font:300 44px/1.1 'Sora',system-ui,sans-serif;letter-spacing:-.02em;margin:8px 0 6px}
@@ -324,7 +325,7 @@ def table(table_id: str, headers: list[tuple[str, Optional[str]]], rows: list[tu
 
 
 def page(title: str, body: str, session: Optional[dict] = None, secret: str = "", active: str = "") -> web.Response:
-    top = '<a href="/">Frostgate</a>'
+    top = '<a href="/"><img class="logo" src="/logo.png" alt="" onerror="this.remove()">Frostgate</a>'
     if session:
         on = ' class="on" aria-current="page"'
         links = "".join(f'<a href="{href}"{on if key == active else ""}>{label}</a>'
@@ -334,7 +335,8 @@ def page(title: str, body: str, session: Optional[dict] = None, secret: str = ""
                 f'<input type="hidden" name="csrf" value="{csrf_token(secret, session)}">'
                 '<button class="plain">Log out</button></form></span>')
     text = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width,initial-scale=1"><title>{e(title)}</title>{FONTS}<style>{CSS}</style></head>'
+            f'content="width=device-width,initial-scale=1"><title>{e(title)}</title>'
+            f'<link rel="icon" href="/logo.png">{FONTS}<style>{CSS}</style></head>'
             f'<body><header>{top}</header><main>{body}</main><script>{JS}</script></body></html>')
     return web.Response(text=text, content_type="text/html", headers={
         "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin",
@@ -365,6 +367,7 @@ class WebApp:
         self.app = web.Application(client_max_size=MAX_BYTES + 200_000)
         self.app.add_routes([
             web.get("/", self.home),
+            web.get("/logo.png", self.logo),
             web.get("/login", self.login),
             web.get("/callback", self.callback),
             web.post("/logout", self.logout),
@@ -448,6 +451,22 @@ class WebApp:
                               '<p><a class="btn" href="/login">Log in with Discord</a></p>')
 
     # ---- login ----
+    async def logo(self, request: web.Request) -> web.StreamResponse:
+        """The bot's own Discord avatar, for the browser tab and the page header. Fetched from Discord and kept in memory
+        until the avatar changes; public, since the login page shows it too."""
+        user = getattr(self.bot, "user", None)
+        avatar = getattr(user, "display_avatar", None)
+        if avatar is None:
+            raise web.HTTPNotFound()
+        key = getattr(avatar, "key", None) or str(getattr(avatar, "url", ""))
+        if getattr(self, "_logo", (None, b""))[0] != key:
+            try:
+                self._logo = (key, await avatar.with_format("png").with_size(128).read())
+            except (discord.HTTPException, ValueError, AttributeError) as exc:
+                log.warning("Web page: couldn't fetch the bot's avatar: %s", exc)
+                raise web.HTTPNotFound()
+        return web.Response(body=self._logo[1], content_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
     async def login(self, request: web.Request) -> web.StreamResponse:
         state = secrets.token_urlsafe(24)
         query = urlencode({
@@ -1152,8 +1171,8 @@ class WebApp:
             + field("Rank-up channel", "Where the rank-up bot announces promotions. Yesterday's announcements there "
                     "become a Promotions line (member → new rank title).",
                     select("channel", channels, w["rankup_channel_id"], blank="not set"))
-            + field("Rank-up bot user ID", "The bot's Discord user ID (right-click it, Copy User ID). Only its messages "
-                    "count. The line needs both this and the channel.",
+            + field("Rank-up bot user ID", "The bot's Discord user ID or application ID (right-click it, Copy User ID). Only its "
+                    "messages count. The line needs both this and the channel.",
                     f'<input name="bot_id" value="{e(str(w["rankup_bot_id"] or ""))}" class="text" inputmode="numeric">')
             + "<button>Save</button></form>"
             + await self._watch_section(server, csrf, show_hidden)
