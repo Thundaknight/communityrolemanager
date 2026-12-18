@@ -268,6 +268,24 @@ def count_emotes(message, tally: dict[str, int]) -> None:
             tally[emote] = tally.get(emote, 0) + reaction.count
 
 
+def component_text(component) -> str:
+    """All text in a message component and its children (Discord's newer layout: containers, sections, text displays)."""
+    parts = [component.content] if isinstance(getattr(component, "content", None), str) else []
+    for child in getattr(component, "children", None) or ():
+        parts.append(component_text(child))
+    return "\n".join(p for p in parts if p)
+
+
+def message_texts(message) -> list[str]:
+    """The texts a rank-up announcement can be in: each embed's description, each top-level component's text (a rank-up
+    bot using the newer layout has no embeds), and the plain message text."""
+    texts = [embed.description for embed in getattr(message, "embeds", ()) if embed.description]
+    texts += [t for t in (component_text(c) for c in getattr(message, "components", None) or ()) if t]
+    if getattr(message, "content", None):
+        texts.append(message.content)
+    return texts
+
+
 async def read_promotions(guild: discord.Guild, settings, start: datetime, end: datetime
                           ) -> tuple[list[tuple[int, str]], str]:
     """(who the rank-up bot promoted yesterday as (member id, label), a note on what was found). Only messages from the
@@ -282,24 +300,30 @@ async def read_promotions(guild: discord.Guild, settings, start: datetime, end: 
         log.warning("Weather Report: the rank-up channel %s is gone or the bot can't read it", channel_id)
         return [], "Rank-up channel: I can't find or read it."
     found: dict[int, str] = {}
-    seen = from_bot = embeds = 0
+    seen = from_bot = texts = 0
+    others: dict[str, int] = {}    # other bots and webhooks posting there, so a wrong ID is easy to spot
     try:
         async for message in channel.history(limit=None, after=start, before=end):
             seen += 1
             # The bot's user id, or its application id (usually the same number, but not always).
             if bot_id not in (message.author.id, getattr(message, "application_id", None)):
+                if message.author.bot or getattr(message, "webhook_id", None):
+                    who = f"{message.author.name} ({message.author.id})"
+                    others[who] = others.get(who, 0) + 1
                 continue
             from_bot += 1
-            for embed in message.embeds:
-                embeds += 1
-                parsed = parse_promotion(embed.description)
+            for text in message_texts(message):
+                texts += 1
+                parsed = parse_promotion(text)
                 if parsed:
                     found[parsed[0]] = parsed[1]
     except discord.HTTPException as exc:
         log.warning("Weather Report: couldn't read the rank-up channel: %s", exc)
     people = [(member_id, label) for member_id, label in found.items() if guild.get_member(member_id) is not None]
     note = (f"Rank-up channel: {seen} messages on {start:%b} {start.day}, {from_bot} from the rank-up bot "
-            f"({embeds} embeds), {len(found)} promotions read, {len(people)} shown.")
+            f"({texts} with text), {len(found)} promotions read, {len(people)} shown.")
+    if others:
+        note += " Other bots there: " + ", ".join(f"{who} x{n}" for who, n in others.items()) + "."
     log.info("Weather Report: %s", note)
     return people, note
 

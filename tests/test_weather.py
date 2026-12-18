@@ -1052,7 +1052,8 @@ def test_read_promotions_only_takes_the_rank_up_bot():
     from bot.cogs.weather import read_promotions
 
     def post(author, text, when=YESTERDAY, app=None):
-        return SimpleNamespace(author=SimpleNamespace(id=author, bot=True), created_at=when, application_id=app,
+        return SimpleNamespace(author=SimpleNamespace(id=author, bot=True, name=f"bot{author}"), created_at=when,
+                               application_id=app, content="", components=[], webhook_id=None,
                                embeds=[SimpleNamespace(description=text)] if text else [])
 
     async def go():
@@ -1072,7 +1073,7 @@ def test_read_promotions_only_takes_the_rank_up_bot():
         on = {"rankup_channel_id": 900, "rankup_bot_id": 42}
         people, note = await read_promotions(g, on, start, end)
         assert people == [(111, "Frost Sage"), (222, "23")]
-        assert "6 messages" in note and "5 from the rank-up bot" in note and "3 promotions read, 2 shown" in note
+        assert "6 messages" in note and "5 from the rank-up bot" in note and "bot43 (43) x1" in note and "3 promotions read, 2 shown" in note
     run(go())
 
 
@@ -1160,3 +1161,21 @@ def test_logo_is_the_bots_avatar():
         assert (await client.get("/logo.png")).status == 404
         await client.close()
     run(go())
+
+
+def test_rank_ups_in_the_newer_component_layout():
+    """Icecrest posts its rank-ups as a container (coloured bar, thumbnail) with no embed: the text is in components."""
+    from bot.cogs.weather import message_texts
+    from discord.components import Container, SectionComponent, TextDisplay
+    text = TextDisplay.__new__(TextDisplay)
+    text.content = "❄️ Ding!\n<@555> is now Rank 4 in The Arctic Academy."
+    title = TextDisplay.__new__(TextDisplay)
+    title.content = "📜 By frosty decree, <@555> has earned the title of **Tundra Thief**!"
+    section = SectionComponent.__new__(SectionComponent)
+    section.children, section.accessory = [text], None
+    box = Container.__new__(Container)
+    box.children = [section, title]
+    message = SimpleNamespace(embeds=[], components=[box], content="")
+    texts = message_texts(message)
+    assert len(texts) == 1 and weather.parse_promotion(texts[0]) == (555, "Tundra Thief")
+    assert message_texts(SimpleNamespace(embeds=[], components=[], content="")) == []

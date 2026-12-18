@@ -648,6 +648,14 @@ Layout:
 Newest first. **Add an entry here for every change to the bot**: the date, what changed, any new
 or changed commands, and any setup steps (new `.env` values, rebuild needed, Discord permissions).
 
+### 2026-12-18 (weather report: rank-ups in the newer message layout)
+- Promotions were never found because Icecrest posts its rank-ups in Discord's newer message layout (a container with a
+  coloured bar and thumbnail). It looks like an embed but isn't one, so the bot saw no text. The bot now reads rank-up text
+  from embeds, from the newer layout's text blocks and from plain message text.
+- The rank-up line in the log and in the test-report result now also names any other bot or webhook posting in the rank-up
+  channel, with its ID, so a wrong Rank-up bot ID is easy to spot.
+- Rebuild to get it; no setup changes.
+
 ### 2026-12-17 (web page: bot avatar as the logo)
 - The web page uses the bot's own Discord profile picture as the browser-tab icon and as a round logo left of "Frostgate" in
   the header. It is fetched from Discord (`/logo.png`, no login needed) and kept until the avatar changes, so changing the
